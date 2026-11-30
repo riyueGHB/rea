@@ -526,6 +526,16 @@ export const documentationSections = [
     ],
   },
   {
+    text: "Audit logs",
+    items: [
+      {
+        text: "Kubernetes audit logs",
+        source: "guides/artifacts/kubernetes-audit-logs.md",
+        route: "/kubernetes-audit-logs",
+      },
+    ],
+  },
+  {
     text: "HarmonyOS packages",
     items: [
       {
@@ -687,6 +697,11 @@ export const documentationSections = [
         text: "Packet capture summaries",
         source: "guides/data/pcap-analysis.md",
         route: "/pcap-analysis",
+      },
+      {
+        text: "Offline Windows event logs",
+        source: "guides/data/evtx-archives.md",
+        route: "/evtx-archives",
       },
     ],
   },
