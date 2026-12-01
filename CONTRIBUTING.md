@@ -10,6 +10,10 @@ and maintenance cost. Keep cosmetic polish with useful fixes; confusing or
 incorrect user instructions warrant standalone corrections. Collect other
 cosmetic-only suggestions in an issue rather than separate PRs.
 
+To fix a reproduced defect, use the [bug fix skill](.agents/skills/rea-bug-fix/SKILL.md)
+to trace it to the boundary that owns it, prove it with an independent
+regression, and remove what the fix supersedes.
+
 For provider wiring, start with
 [`src/composition/binary.ts`](src/composition/binary.ts) for deep candidates and
 the other `src/composition/` factories for tool services, including
@@ -390,7 +394,9 @@ It guides reproduction and comparable measurements before changing checks.
 `docs:check` also runs the onboarding example consistency suite for README-only
 changes.
 
-Pre-commit formats and lints staged files; pre-push runs `check:fast`.
+Pre-commit formats and lints staged files; pre-push runs `check:fast`, and
+`verify:advertised-schemas` when the branch changes non-test files under
+`src/`.
 
 ### Generated files and command ownership
 
