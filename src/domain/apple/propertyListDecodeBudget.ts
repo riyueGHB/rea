@@ -415,13 +415,11 @@ export const estimateBinaryPlistExpansion = (
   // Scalar projection may require a same-sized parser-compatible input copy
   // for wide integers and sub-millisecond dates. The scalar array decoder keeps
   // another input-sized copy; reserve both before allocation.
+  const exceeded = (stage: string) =>
+    decodeBudgetExceeded(`binary plist ${stage} exceeds ${budget}`, maxBytes);
   let estimate =
     bytes.length * (numberProjection ? 4 : 3) + objectCount * objectBytes;
-  if (estimate > maxBytes)
-    throw decodeBudgetExceeded(
-      `binary plist object table exceeds ${budget}`,
-      maxBytes,
-    );
+  if (estimate > maxBytes) throw exceeded("object table");
 
   const active = new Set<number>();
   const pending: Array<{
@@ -502,11 +500,7 @@ export const estimateBinaryPlistExpansion = (
   const uidWidthsToNormalize = new Map<number, number>();
   const containersToNormalize = new Map<
     number,
-    {
-      readonly offset: number;
-      readonly headerLength: number;
-      readonly references: readonly number[];
-    }
+    PlistDecodePreflight["containersToNormalize"][number]
   >();
   const reachableDateOccurrences: number[] = [];
   while (pending.length > 0) {
@@ -525,11 +519,7 @@ export const estimateBinaryPlistExpansion = (
         "binary plist object references form a cycle, which a property list cannot represent",
       );
     estimate += expandedNodeBytes;
-    if (estimate > maxBytes)
-      throw decodeBudgetExceeded(
-        `binary plist reference expansion exceeds ${budget}`,
-        maxBytes,
-      );
+    if (estimate > maxBytes) throw exceeded("reference expansion");
     const offset = safeDeclaration(sourceLayout.objectOffset(entry.object));
     if (offset < 8 || offset >= objectsEnd)
       throw malformedInput("plist", "binary plist object offset is invalid");
@@ -602,11 +592,7 @@ export const estimateBinaryPlistExpansion = (
           "binary plist scalar object is truncated",
         );
       estimate += type === 4 ? size + 4 * Math.ceil(size / 3) : byteLength * 2;
-      if (estimate > maxBytes)
-        throw decodeBudgetExceeded(
-          `binary plist scalar expansion exceeds ${budget}`,
-          maxBytes,
-        );
+      if (estimate > maxBytes) throw exceeded("scalar expansion");
       continue;
     }
     if (type !== 10 && type !== 13) continue;
@@ -621,10 +607,7 @@ export const estimateBinaryPlistExpansion = (
       (maxBytes - estimate) / expandedNodeBytes,
     );
     if (childCount > availableNodes - pendingObjectCount)
-      throw decodeBudgetExceeded(
-        `binary plist reference expansion exceeds ${budget}`,
-        maxBytes,
-      );
+      throw exceeded("reference expansion");
     const references = Array.from({ length: childCount }, (_, index) => {
       const reference = readInteger(
         cursor + index * referenceSize,
@@ -719,10 +702,7 @@ export const estimateBinaryPlistExpansion = (
       estimate += 2 * (cloneBytes + objectCount * normalizedOffsetSize + 32);
       if (estimate > maxBytes) {
         const stage = scalarOffsets === undefined ? "UID-copy" : "scalar-copy";
-        throw decodeBudgetExceeded(
-          `binary plist ${stage} expansion exceeds ${budget}`,
-          maxBytes,
-        );
+        throw exceeded(`${stage} expansion`);
       }
     }
     return normalizedOffsetSize;
