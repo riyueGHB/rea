@@ -1,17 +1,9 @@
-import { artifactSummaryViewFields } from "./analysisViewBase.js";
-import { viewParentIdentity } from "./viewParentIdentity.js";
+import { artifactSummaryView } from "./analysisViewBase.js";
 import { z } from "zod";
 import { managedFeatureInventorySchema } from "../managed/managedFeatureInventory.js";
-import { ok } from "../result.js";
 import type { AnalysisViewParent } from "./analysisViewParent.js";
-import {
-  ownedView,
-  type AdmittedView,
-  type SummaryAnalysisView,
-} from "./analysisViewShape.js";
-import { invalidAnalysisView } from "./analysisViewErrors.js";
-import { createAnalysisViewResultReader } from "./analysisViewParent.js";
-import { boundedViewLimitations } from "./analysisViewCoverage.js";
+import type { AdmittedView } from "./analysisViewShape.js";
+import { createSummaryReportReader } from "./analysisViewParent.js";
 import { createSummaryTextBound } from "./analysisViewText.js";
 import { boundedList, type BoundedList } from "../boundedList.js";
 
@@ -59,8 +51,9 @@ export const managedFeatureInventorySummarySchema =
       limitation_count: count,
     });
 
-const readReport = createAnalysisViewResultReader(
+const readReport = createSummaryReportReader(
   managedFeatureInventorySchema,
+  "Managed feature inventory Evidence supports the summary view.",
 );
 
 /** Summarize a retained feature inventory without reading the assembly again. */
@@ -68,14 +61,9 @@ export const projectManagedFeatureInventoryView = (
   parent: AnalysisViewParent,
   admitted: AdmittedView,
 ) => {
-  const view = ownedView<SummaryAnalysisView>(admitted, "summary");
-  if (view === undefined)
-    return invalidAnalysisView(
-      "Managed feature inventory Evidence supports the summary view.",
-    );
-  const parsed = readReport(parent);
+  const parsed = readReport(parent, admitted);
   if (!parsed.ok) return parsed;
-  const report = parsed.value;
+  const { view, report } = parsed.value;
   const text = createSummaryTextBound(SUMMARY_TEXT_UNITS);
   // Kind-named enums first, then by argument sites; the sort is stable.
   const enums = boundedList(
@@ -131,11 +119,6 @@ export const projectManagedFeatureInventoryView = (
     text_truncated: text.truncated,
     limitation_count: report.limitations.length,
   };
-  const { artifact, ...fields } = artifactSummaryViewFields(
-    view,
-    summary,
-    summary.enum_count,
-  );
   const omissionNotice = (
     { items, omitted }: BoundedList<unknown>,
     what: string,
@@ -155,11 +138,11 @@ export const projectManagedFeatureInventoryView = (
         ]
       : []),
   ];
-  return ok({
-    ...viewParentIdentity(parent, "inventory_managed_features"),
-    artifact,
-    limitations: boundedViewLimitations(parent, report.limitations, required),
-    unknowns: [],
-    ...fields,
+  return artifactSummaryView(parent, view, {
+    operation: "inventory_managed_features",
+    summary,
+    examined: summary.enum_count,
+    reportLimitations: report.limitations,
+    requiredLimitations: required,
   });
 };

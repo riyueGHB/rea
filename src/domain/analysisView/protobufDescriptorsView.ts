@@ -1,17 +1,9 @@
-import { artifactSummaryViewFields } from "./analysisViewBase.js";
-import { viewParentIdentity } from "./viewParentIdentity.js";
+import { artifactSummaryView } from "./analysisViewBase.js";
 import { z } from "zod";
 import { protobufDescriptorsSchema } from "../managed/protobufDescriptors.js";
-import { ok } from "../result.js";
 import type { AnalysisViewParent } from "./analysisViewParent.js";
-import {
-  ownedView,
-  type AdmittedView,
-  type SummaryAnalysisView,
-} from "./analysisViewShape.js";
-import { invalidAnalysisView } from "./analysisViewErrors.js";
-import { createAnalysisViewResultReader } from "./analysisViewParent.js";
-import { boundedViewLimitations } from "./analysisViewCoverage.js";
+import type { AdmittedView } from "./analysisViewShape.js";
+import { createSummaryReportReader } from "./analysisViewParent.js";
 import { boundedList } from "../boundedList.js";
 import { createSummaryTextBound } from "./analysisViewText.js";
 
@@ -50,21 +42,19 @@ export const protobufDescriptorsSummarySchema = protobufDescriptorsSchema
     limitation_count: count,
   });
 
-const readReport = createAnalysisViewResultReader(protobufDescriptorsSchema);
+const readReport = createSummaryReportReader(
+  protobufDescriptorsSchema,
+  "Protobuf descriptor Evidence supports the summary view.",
+);
 
 /** Summarize retained descriptor recovery without reading the assembly again. */
 export const projectProtobufDescriptorsView = (
   parent: AnalysisViewParent,
   admitted: AdmittedView,
 ) => {
-  const view = ownedView<SummaryAnalysisView>(admitted, "summary");
-  if (view === undefined)
-    return invalidAnalysisView(
-      "Protobuf descriptor Evidence supports the summary view.",
-    );
-  const parsed = readReport(parent);
+  const parsed = readReport(parent, admitted);
   if (!parsed.ok) return parsed;
-  const report = parsed.value;
+  const { view, report } = parsed.value;
   const text = createSummaryTextBound(SUMMARY_TEXT_UNITS);
   const listed = boundedList(report.descriptors, SUMMARY_FILES);
   const missing = boundedList(report.missing_dependencies, SUMMARY_MISSING);
@@ -96,11 +86,6 @@ export const projectProtobufDescriptorsView = (
     text_truncated: text.truncated,
     limitation_count: report.limitations.length,
   };
-  const { artifact, ...fields } = artifactSummaryViewFields(
-    view,
-    summary,
-    summary.file_count,
-  );
   const required = [
     ...(listed.omitted > 0
       ? [
@@ -118,11 +103,11 @@ export const projectProtobufDescriptorsView = (
         ]
       : []),
   ];
-  return ok({
-    ...viewParentIdentity(parent, "recover_protobuf_descriptors"),
-    artifact,
-    limitations: boundedViewLimitations(parent, report.limitations, required),
-    unknowns: [],
-    ...fields,
+  return artifactSummaryView(parent, view, {
+    operation: "recover_protobuf_descriptors",
+    summary,
+    examined: summary.file_count,
+    reportLimitations: report.limitations,
+    requiredLimitations: required,
   });
 };
