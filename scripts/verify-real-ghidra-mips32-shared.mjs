@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
@@ -22,11 +22,10 @@ import { requireMcpOperationResult } from "./lib/mcp-verifier-results.mjs";
 import { createVerifierCommands } from "./lib/verify-commands.mjs";
 import { bindVerifierCommandInterruption } from "./lib/verifier-command-interruption.mjs";
 import {
-  assertVerifierCleanupComplete,
   createVerifierRun,
-  completeVerifierRun,
+  finalizeVerifierFixtureRun,
 } from "./lib/verifier-run.mjs";
-import { VerifierFixture } from "./lib/verifier-fixture.mjs";
+import { openGhidraVerifierWorkspace } from "./lib/ghidra-verifier-workspace.mjs";
 import { requireLaneToolchain } from "../tests/conformance/ghidra/fixture-toolchain.mjs";
 import {
   completeEvidenceCliArguments,
@@ -47,33 +46,16 @@ const run = createVerifierRun();
 // Refuse a host without the fixture toolchain before allocating anything. The
 // fixtures need the same Clang/LLD and GNU readelf as the mips lane.
 await requireLaneToolchain("mips");
-const workspaceFixture = await VerifierFixture.open({
-  prefix: "rea-mips32-shared-proof-",
-  // Ghidra children use the workspace as TMPDIR; a plain root admits them on every host.
-  private: false,
-});
-const workspace = workspaceFixture.path;
-const runtime = join(workspace, "runtime");
-await mkdir(runtime);
-const env = {
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  TMPDIR: runtime,
-  REA_LOG_LEVEL: "silent",
-  REA_ANALYSIS_PROVIDER: "ghidra",
-  REA_PROCESS_RUN_ID: run.run_id,
-  GHIDRA_INSTALL_DIR: installation.installDir,
-  JAVA_HOME: installation.javaHome,
-  HOPPER_LAUNCHER_PATH: "/rea-unconfigured-deep-provider/hopper",
-};
-for (const setting of ["GHIDRA_HEADLESS_MAXMEM", "GHIDRA_MAXMEM"]) {
-  if (process.env[setting] !== undefined) env[setting] = process.env[setting];
-}
+const { workspaceFixture, workspace, env } = await openGhidraVerifierWorkspace(
+  "rea-mips32-shared-proof-",
+  installation,
+  run.run_id,
+);
 // The public CLI launch uses this command owner. A timeout stops its process group.
 const commands = await createVerifierCommands();
 const commandInterruption = bindVerifierCommandInterruption(commands);
 const execOwned = commandInterruption.exec;
 const { untilInterrupted, throwIfInterrupted } = commandInterruption;
-const finishCommandInterruption = () => commandInterruption.finish();
 
 /** Read every word the oracle checks through the public read_bytes operation. */
 async function loadedWords(call, independent, delta, byteOrder) {
@@ -340,60 +322,13 @@ try {
 } catch (cause) {
   primaryFailure = cause;
 }
-// Close the command owner before the parent-tree check. A failed close stays
-// registered for retry and the diagnostic workspace is retained.
-let cleanupFailure;
-try {
-  await workspaceFixture.closeEarly([() => commands.close()]);
-} catch (cause) {
-  cleanupFailure = cause;
-}
-if (cleanupFailure !== undefined)
-  throw workspaceFixture.retainedError(
-    `MIPS32 shared command cleanup failed; retained diagnostic workspace: ${workspace}`,
-    {
-      cause:
-        primaryFailure === undefined
-          ? cleanupFailure
-          : new AggregateError(
-              [primaryFailure, cleanupFailure],
-              "MIPS32 shared verification and command cleanup both failed",
-            ),
-    },
-  );
-const completed = await completeVerifierRun(run);
-let lineageFailure;
-try {
-  assertVerifierCleanupComplete(completed.process_lineage);
-} catch (cause) {
-  lineageFailure = cause;
-}
-if (lineageFailure !== undefined)
-  throw workspaceFixture.retainedError(
-    `Cleanup unverified; retained diagnostic workspace: ${workspace}`,
-    {
-      cause:
-        primaryFailure === undefined
-          ? lineageFailure
-          : new AggregateError(
-              [primaryFailure, lineageFailure],
-              "MIPS32 shared verification failed and cleanup was unverified",
-            ),
-    },
-  );
-if (primaryFailure !== undefined)
-  throw workspaceFixture.retainedError(
-    `MIPS32 shared-library verification failed; retained workspace: ${workspace}`,
-    { cause: primaryFailure },
-  );
-const interrupted = commandInterruption.reason();
-if (interrupted !== undefined)
-  throw workspaceFixture.retainedError(
-    `MIPS32 shared-library verification interrupted; retained diagnostic workspace: ${workspace}`,
-    { cause: interrupted },
-  );
-commandInterruption.retainWorkspaceIfInterrupted(workspaceFixture);
-await workspaceFixture.release();
-const releaseInterrupted = finishCommandInterruption();
-if (releaseInterrupted !== undefined) throw releaseInterrupted;
+const completed = await finalizeVerifierFixtureRun({
+  run,
+  workspaceFixture,
+  closeCommands: () => commands.close(),
+  commandInterruption,
+  primaryFailure,
+  label: "MIPS32 shared-library",
+  commandLabel: "MIPS32 shared",
+});
 console.log(JSON.stringify({ ...completed, fixtures: reports }, null, 2));
