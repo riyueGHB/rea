@@ -1,6 +1,11 @@
 #!/usr/bin/env node
-import { createGhidraVerifierMcpOperations } from "./lib/ghidra-verifier-mcp.mjs";
+import {
+  assertReplay,
+  createGhidraVerifierMcpOperations,
+  createGhidraVerifierMcpSession,
+} from "./lib/ghidra-verifier-mcp.mjs";
 import assert from "node:assert/strict";
+import { assertGhidraMappedBytes } from "./lib/real-ghidra-file-offsets.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
@@ -269,22 +274,11 @@ try {
         workspace,
         `${byteOrder}-${recordlessAbi}.snapshot.json`,
       );
-      const transport = new StdioClientTransport({
-        command: process.execPath,
-        args: [entrypoint, "mcp"],
+      const { client, transport, readStderr } = createGhidraVerifierMcpSession(
+        entrypoint,
         env,
-        stderr: "pipe",
-      });
-      const client = completeEvidenceClient(
-        new Client({
-          name: "rea-real-mips-legacy-proof",
-          version: "1",
-        }),
+        "rea-real-mips-legacy-proof",
       );
-      let stderr = "";
-      transport.stderr?.on("data", (chunk) => {
-        stderr = (stderr + chunk.toString()).slice(-65536);
-      });
       const call = createGhidraVerifierMcpOperations(client, {
         timeout: 180000,
       }).decodedCall(requireMcpOperationResult);
@@ -384,16 +378,10 @@ try {
           ),
           "Floating-point uncertainty missing from retained Evidence",
         );
-        await call("open_binary", {
-          path: fixture.path,
-          provider_id: "ghidra",
-          snapshot_path: snapshotPath,
-        });
-        assert.deepEqual(await call("list_procedures"), procedures);
-        await call("close_binary");
+        await assertReplay(call, fixture.path, snapshotPath, procedures);
       } catch (cause) {
         throw new Error(
-          `MIPS32 recordless ${recordlessAbi} ${byteOrder} verification failed; MCP stderr: ${stderr}`,
+          `MIPS32 recordless ${recordlessAbi} ${byteOrder} verification failed; MCP stderr: ${readStderr()}`,
           { cause },
         );
       } finally {
@@ -464,19 +452,11 @@ try {
       workspace,
       `${byteOrder}-${floatAbi}.snapshot.json`,
     );
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [entrypoint, "mcp"],
+    const { client, transport, readStderr } = createGhidraVerifierMcpSession(
+      entrypoint,
       env,
-      stderr: "pipe",
-    });
-    const client = completeEvidenceClient(
-      new Client({ name: "rea-real-mips-proof", version: "1" }),
+      "rea-real-mips-proof",
     );
-    let stderr = "";
-    transport.stderr?.on("data", (chunk) => {
-      stderr = (stderr + chunk.toString()).slice(-65536);
-    });
     const call = createGhidraVerifierMcpOperations(client, {
       timeout: 180000,
     }).decodedCall(requireMcpOperationResult);
@@ -653,20 +633,10 @@ try {
         }),
       );
       assert.ok(dossier.pseudocode.trim().length > 0);
-      const mapping = await call("address_to_file_offset", {
-        address: entry.address,
-      });
-      const memory = await call("read_bytes", {
-        address: entry.address,
-        length: 16,
-      });
-      const sourceBytes = await readFile(fixture.path);
-      assert.equal(memory.returned_bytes, 16);
-      assert.equal(
-        memory.bytes_hex,
-        sourceBytes
-          .subarray(mapping.file_offset, mapping.file_offset + 16)
-          .toString("hex"),
+      const sourceBytes = await assertGhidraMappedBytes(
+        call,
+        fixture.path,
+        entry.address,
       );
       const saved = await call("close_binary", {
         snapshot_path: snapshotPath,
@@ -716,13 +686,7 @@ try {
           parseEvidence(evidence).subject?.identity.architecture,
           "mips",
         );
-      await call("open_binary", {
-        path: fixture.path,
-        provider_id: "ghidra",
-        snapshot_path: snapshotPath,
-      });
-      assert.deepEqual(await call("list_procedures"), procedures);
-      await call("close_binary");
+      await assertReplay(call, fixture.path, snapshotPath, procedures);
 
       if (psp) {
         const alternate = join(workspace, "alternate");
@@ -905,7 +869,7 @@ try {
       });
     } catch (cause) {
       throw new Error(
-        `MIPS ${byteOrder} ${floatAbi}-float verification failed; MCP stderr: ${stderr}`,
+        `MIPS ${byteOrder} ${floatAbi}-float verification failed; MCP stderr: ${readStderr()}`,
         { cause },
       );
     } finally {

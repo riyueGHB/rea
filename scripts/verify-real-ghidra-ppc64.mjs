@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-import { createGhidraVerifierMcpOperations } from "./lib/ghidra-verifier-mcp.mjs";
+import {
+  assertReplay,
+  createGhidraVerifierMcpOperations,
+  createGhidraVerifierMcpSession,
+} from "./lib/ghidra-verifier-mcp.mjs";
 import assert from "node:assert/strict";
+import { assertGhidraMappedBytes } from "./lib/real-ghidra-file-offsets.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { sha256File } from "./lib/verifier-file-sha256.mjs";
 import { parseBinaryTarget } from "../dist/application/BinaryTargetResolver.js";
 import {
@@ -32,10 +35,7 @@ import {
   fixtureCommand,
   requireLaneToolchain,
 } from "../tests/conformance/ghidra/fixture-toolchain.mjs";
-import {
-  completeEvidenceCliArguments,
-  completeEvidenceClient,
-} from "./lib/complete-evidence.mjs";
+import { completeEvidenceCliArguments } from "./lib/complete-evidence.mjs";
 
 // Optional cross-target lane. No tool acquisition and no target execution.
 if (process.argv.length !== 2)
@@ -84,19 +84,11 @@ const buildSharedObject = async (directory) => {
 const reports = [];
 let primaryFailure;
 try {
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [entrypoint, "mcp"],
+  const { client, transport, readStderr } = createGhidraVerifierMcpSession(
+    entrypoint,
     env,
-    stderr: "pipe",
-  });
-  const client = completeEvidenceClient(
-    new Client({ name: "rea-real-ppc64-proof", version: "1" }),
+    "rea-real-ppc64-proof",
   );
-  let stderr = "";
-  transport.stderr?.on("data", (chunk) => {
-    stderr = (stderr + chunk.toString()).slice(-65536);
-  });
   const call = createGhidraVerifierMcpOperations(client, {
     timeout: 180000,
   }).decodedCall(requireMcpOperationResult);
@@ -217,21 +209,7 @@ try {
         procedure: entry.local,
       });
       assert.ok(assembly.trim().length > 0);
-      const mapping = await call("address_to_file_offset", {
-        address: entry.local,
-      });
-      const memory = await call("read_bytes", {
-        address: entry.local,
-        length: 16,
-      });
-      const sourceBytes = await readFile(fixture.path);
-      assert.equal(memory.returned_bytes, 16);
-      assert.equal(
-        memory.bytes_hex,
-        sourceBytes
-          .subarray(mapping.file_offset, mapping.file_offset + 16)
-          .toString("hex"),
-      );
+      await assertGhidraMappedBytes(call, fixture.path, entry.local);
 
       const saved = await call("close_binary", {
         snapshot_path: snapshotPath,
@@ -255,13 +233,7 @@ try {
           parseEvidence(evidence).subject?.identity.architecture,
           "powerpc",
         );
-      await call("open_binary", {
-        path: fixture.path,
-        provider_id: "ghidra",
-        snapshot_path: snapshotPath,
-      });
-      assert.deepEqual(await call("list_procedures"), procedures);
-      await call("close_binary");
+      await assertReplay(call, fixture.path, snapshotPath, procedures);
 
       // Same public operation through CLI, not a private injected provider.
       const cli = await commands.exec(
@@ -321,7 +293,7 @@ try {
       status: "passed",
     });
   } catch (cause) {
-    throw new Error(`PPC64 verification failed; MCP stderr: ${stderr}`, {
+    throw new Error(`PPC64 verification failed; MCP stderr: ${readStderr()}`, {
       cause,
     });
   } finally {

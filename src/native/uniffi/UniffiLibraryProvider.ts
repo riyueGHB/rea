@@ -1,13 +1,12 @@
 import { inspectBufferedArtifact } from "../../providers/inspectBufferedArtifact.js";
 import {
-  closeArtifactResources,
+  closeArtifactScope,
   type StableArtifactSnapshot,
   ArtifactResourceScope,
 } from "../../resources/index.js";
 import type { UniffiLibraryPort } from "../../ports/binaryDiagnostics/UniffiLibraryPort.js";
 import type { ExecutionOptions } from "../../ports/AnalysisProvider.js";
 import { UNIFFI_LIBRARY_PROVIDER } from "../../domain/investigationProviders.js";
-import { isNativeStructureFailure } from "../../domain/binaryContainer.js";
 import { nativeStructureConstraint } from "../../domain/native/nativeStructureBudget.js";
 import {
   UNIFFI_LIBRARY_FORMAT,
@@ -55,8 +54,12 @@ const failureFor = (
       path: input.path,
       description: "UniFFI library",
       recognise: (failure) => {
-        if (isNativeStructureFailure(failure))
-          return nativeStructureConstraint(OPERATION, failure, input.path);
+        const structure = nativeStructureConstraint(
+          OPERATION,
+          failure,
+          input.path,
+        );
+        if (structure !== undefined) return structure;
         // The export reader and the decoder both name limits this call sets.
         if (
           !(failure instanceof ParseFailureError) ||
@@ -89,8 +92,8 @@ export class UniffiLibraryProvider implements UniffiLibraryPort {
   readonly #resources = new ArtifactResourceScope();
 
   close(): Promise<void> {
-    return closeArtifactResources(
-      () => this.#resources.close(),
+    return closeArtifactScope(
+      this.#resources,
       UNIFFI_LIBRARY_PROVIDER,
       OPERATION,
     );
