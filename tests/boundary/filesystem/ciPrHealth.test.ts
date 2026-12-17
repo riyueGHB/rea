@@ -138,7 +138,7 @@ it("requires complete inventories, known mergeability, and immutable head identi
 });
 
 it("accepts event PR/head evidence for merge-SHA runs and refuses ambiguous branch identities", () => {
-  const pull = validPull();
+  const pull = { ...validPull(), base: { ref: "main", repositoryId: 11 } };
   const matchSingleHead = (candidate: PrCiWorkflowRun) =>
     matchRunToPullRequest({
       run: candidate,
@@ -168,6 +168,58 @@ it("accepts event PR/head evidence for merge-SHA runs and refuses ambiguous bran
     ).kind,
   ).toBe("none");
 
+  const exact = {
+    number: pull.number!,
+    head: { sha: headSha, repo: { id: pull.head.repositoryId } },
+  };
+  const stale = { number: pull.number!, head: { sha: "c".repeat(40) } };
+  for (const associations of [
+    [exact, stale],
+    [stale, exact],
+  ])
+    expect(matchSingleHead(run({ pull_requests: associations })).kind).toBe(
+      "ambiguous",
+    );
+  expect(
+    matchSingleHead(
+      run({
+        pull_requests: [{ number: pull.number!, head: { repo: { id: 999 } } }],
+      }),
+    ).kind,
+  ).toBe("none");
+  const partial = {
+    number: pull.number!,
+    head: { repo: { id: pull.head.repositoryId } },
+    base: { ref: pull.base.ref, repo: { id: pull.base.repositoryId } },
+  };
+  expect(matchSingleHead(run({ pull_requests: [partial] }))).toEqual({
+    kind: "match",
+    basis: "event_unique_head_ref_and_repository_id",
+  });
+  for (const base of [
+    { ...partial.base, ref: "other-base" },
+    { ...partial.base, repo: { id: 999 } },
+  ]) {
+    for (const association of [partial, exact]) {
+      const conflicting = { ...association, base };
+      expect(matchSingleHead(run({ pull_requests: [conflicting] })).kind).toBe(
+        "none",
+      );
+    }
+  }
+  for (const association of [partial, exact]) {
+    const withRef = (ref: string) => ({
+      ...association,
+      head: { ...association.head, ref },
+    });
+    expect(
+      matchSingleHead(run({ pull_requests: [withRef("different-branch")] }))
+        .kind,
+    ).toBe("none");
+    expect(
+      matchSingleHead(run({ pull_requests: [withRef("feature")] })).kind,
+    ).toBe("match");
+  }
   const branchRun = run({ pull_requests: [] });
   expect(
     matchRunToPullRequest({
@@ -572,7 +624,7 @@ child.execFile[util.promisify.custom] = async (command, args) => {
     error.stderr = fixture.diagnostic;
     throw error;
   }
-  if (args[1] === "graphql") return { stdout: JSON.stringify({ data: {} }), stderr: "" };
+  if (args[1] === "graphql") return { stdout: JSON.stringify(fixture.graphql ?? { data: {} }), stderr: "" };
   return { stdout: "HTTP/2.0 200 OK\\r\\n\\r\\n{\\"ok\\":true}", stderr: "" };
 };
 require("node:module").syncBuiltinESMExports();
@@ -600,6 +652,8 @@ require("node:module").syncBuiltinESMExports();
       assert.equal(gh.requests.length, 0);
       const scenarios = [
         ["secondary retry time", "429 Too Many Requests", ["Retry-After: 7"], "Slow down", 7_000],
+        ["absolute retry time", "429 Too Many Requests", ["Retry-After: Thu, 01 Jan 1970 00:03:10 GMT"], "Slow down", 90_000],
+        ["reset after absolute retry", "403 Forbidden", ["X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 115", "Retry-After: Thu, 01 Jan 1970 00:01:50 GMT"], "Slow down", 15_000],
         ["primary reset", "403 Forbidden", ["X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 105"], "API rate limit exceeded", 5_000],
         ["later of reset and retry", "403 Forbidden", ["X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 105", "Retry-After: 3"], "API rate limit exceeded", 5_000],
         ["invalid headers", "403 Forbidden", ["Retry-After: soon", "X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 99"], "API rate limit exceeded", 60_000],
@@ -649,6 +703,17 @@ require("node:module").syncBuiltinESMExports();
       assert.deepEqual(await createGhApiRequest({ now: () => now })("GET", endpoint, budget), { ok: true });
       now += 60_000;
       assert.deepEqual(await pulls(), { ok: true });
+
+      now = start;
+      const partial = createGhReportingClient({ now: () => now });
+      gh.requests.length = 0;
+      gh.graphql = { data: { repository: null }, errors: [{ type: "RATE_LIMITED" }] };
+      await assert.rejects(partial.apiHeadLookup("owner/rea", ["topic"], budget), /github_api_rate_limited/);
+      gh.graphql = undefined;
+      await assert.rejects(partial.apiRequest("GET", endpoint, budget), /github_api_rate_limited/);
+      assert.equal(gh.requests.length, 1);
+      now += 60_000;
+      assert.deepEqual(await partial.apiRequest("GET", endpoint, budget), { ok: true });
 
       for (const [error, throttled] of [
         [{ type: "RATE_LIMITED", message: "Request delayed" }, true],
@@ -992,6 +1057,9 @@ it.each([
   ["an unidentified run", 2, [{ status: "completed" }]],
   ["an uncoercible ID", 2, [{ id: { toString: null } }]],
   ["a boolean ID", 2, [{ id: true }]],
+  ["an exponent ID", 2, [{ id: "8e1" }]],
+  ["a hexadecimal ID", 2, [{ id: "0x50" }]],
+  ["a whitespace-padded ID", 2, [{ id: " 80 " }]],
   ["a malformed total", null, []],
 ] as const)(
   "retains the observed run when the response has %s",
@@ -1018,6 +1086,95 @@ it.each([
       runs: [{ id: 77 }],
     });
     expect(report.scan.workflowRunInventoryComplete).toBe(false);
+  },
+);
+
+it.each([
+  [
+    "an exact association with an invalid base ID",
+    { associatedSha: headSha, baseId: "0x47" },
+  ],
+  ["a partial association with an invalid base ID", { baseId: "0x47" }],
+  ["a partial association with an invalid head ID", { headId: "0x47" }],
+  [
+    "a stale explicit head SHA",
+    { associatedSha: mergeSha, baseId: "0x47", excluded: true },
+  ],
+  [
+    "a known foreign exact run repository",
+    { associatedSha: headSha, baseId: "0x47", runHeadId: 999, excluded: true },
+  ],
+  [
+    "a known foreign fallback run repository",
+    { baseId: "0x47", runHeadId: 999, excluded: true },
+  ],
+] as const)(
+  "classifies a malformed association with %s",
+  async (
+    _,
+    scenario: {
+      associatedSha?: string;
+      baseId?: string | number;
+      headId?: string | number;
+      runHeadId?: number;
+      excluded?: boolean;
+    },
+  ) => {
+    const {
+      associatedSha,
+      baseId = 11,
+      headId = 73,
+      runHeadId = 73,
+      excluded = false,
+    } = scenario;
+    const previousFailure = {
+      ...run({
+        id: 76,
+        run_attempt: 1,
+        created_at: "2026-10-13T21:00:00Z",
+        head_sha: mergeSha,
+        conclusion: "failure",
+      }),
+      pull_requests: [
+        {
+          number: 62,
+          head: { sha: headSha, repo: { id: 73 } },
+          base: { ref: "main", repo: { id: 11 } },
+        },
+      ],
+    };
+    const latest = {
+      ...run({
+        run_attempt: 1,
+        created_at: "2026-10-13T22:00:00Z",
+        head_branch: "feature-62",
+        head_sha: associatedSha === undefined ? headSha : mergeSha,
+        head_repository: { id: runHeadId },
+      }),
+      pull_requests: [
+        {
+          number: 62,
+          head: { sha: associatedSha, repo: { id: headId } },
+          base: { ref: "main", repo: { id: baseId } },
+        },
+      ],
+    };
+    const report = await collectFixtureHealth(async (_method, endpoint) => {
+      if (endpoint.includes("/pulls?"))
+        return [rawPull(62, { mergeable: true })];
+      return { total_count: 2, workflow_runs: [latest, previousFailure] };
+    });
+    expect(report.scan.workflowRunInventoryComplete).toBe(true);
+    expect(report.pullRequests[0]?.ci).toMatchObject({
+      category: excluded ? "completed_failure" : "unknown",
+      reason: excluded ? "workflow_failure" : "workflow_run_identity_ambiguous",
+      runs: [
+        { id: 76, identityBasis: "event_pr_number_and_head_sha" },
+        ...(excluded
+          ? []
+          : [{ id: 77, identityBasis: "ambiguous_head_identity" }]),
+      ],
+    });
   },
 );
 
