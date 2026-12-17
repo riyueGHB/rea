@@ -105,6 +105,16 @@ jobs:
               else
                 # 本地还没有这个分支：直接建出来（内容就是上游）
                 git checkout -b "$branch" "upstream/$branch"
+                # 不要带上游的 workflow：沿用远端该分支已有的 workflow 状态
+                if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+                  git checkout "origin/$branch" -- .github/workflows/ 2>/dev/null || true
+                  git ls-files .github/workflows/ | while IFS= read -r f; do
+                    git cat-file -e "origin/$branch:$f" 2>/dev/null || { git rm -f --cached "$f" >/dev/null 2>&1; rm -f "$f"; }
+                  done
+                  if ! git diff --cached --quiet; then
+                    git commit -m "Sync with upstream $branch" >/dev/null
+                  fi
+                fi
               fi
 
               if ! git push origin "$branch" --force; then
@@ -138,12 +148,12 @@ jobs:
             fi
           fi
 
-      - name: Sync Releases with Assets (Keep Latest 30)
+      - name: Sync Releases with Assets (Keep Latest 10)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -z "$UPSTREAM" ]; then echo "没有可用的上游，跳过 Release 同步。"; exit 0; fi
-          curl -s "https://api.github.com/repos/$UPSTREAM/releases?per_page=30" > releases.json
+          curl -s "https://api.github.com/repos/$UPSTREAM/releases?per_page=10" > releases.json
           if ! grep -q "tag_name" releases.json; then
             echo "未找到公开的 Release。"
             exit 0
@@ -178,10 +188,10 @@ jobs:
           MY_TAGS=$(gh release list --repo ${{ github.repository }} --limit 100 --json tagName --jq '.[].tagName' 2>/dev/null || true)
           if [ -n "$MY_TAGS" ]; then
             COUNT=$(echo "$MY_TAGS" | grep -c . || true)
-            if [ "$COUNT" -gt 30 ]; then
-              TO_DELETE=$(echo "$MY_TAGS" | tail -n +31)
+            if [ "$COUNT" -gt 10 ]; then
+              TO_DELETE=$(echo "$MY_TAGS" | tail -n +11)
               for DEL_TAG in $TO_DELETE; do
-                gh release delete "$DEL_TAG" --repo ${{ github.repository }} --yes --cleanup-tag || true
+                gh release delete "$DEL_TAG" --repo ${{ github.repository }} --yes || true
               done
             fi
           fi
