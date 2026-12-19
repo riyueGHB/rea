@@ -5,7 +5,7 @@ async function initializeGitHubStars(t) {
   const key = "rea-github-stars";
   const show = (stars) => {
     const formatted = new Intl.NumberFormat(
-      document.documentElement.lang,
+      document.documentElement.lang || undefined,
     ).format(stars);
     const label = t("REA on GitHub ({count})", { count: formatted });
     count.textContent = formatted;
@@ -21,8 +21,13 @@ async function initializeGitHubStars(t) {
   } catch {
     // Without storage the count appears once GitHub answers.
   }
-  if (savedStars !== null) show(savedStars.stars);
-  if (savedStars !== null && Date.now() - savedStars.time < 3_600_000) return;
+  if (savedStars !== null) {
+    show(savedStars.stars);
+    if (valid(savedStars.time)) {
+      const age = Date.now() - savedStars.time;
+      if (age >= 0 && age < 3_600_000) return;
+    }
+  }
 
   try {
     const response = await fetch("https://api.github.com/repos/morluto/rea", {
@@ -220,6 +225,7 @@ function initializeSectionCopy(t) {
   const data = document.getElementById("section-markdown");
   if (!data) return;
   const sections = JSON.parse(data.textContent);
+  let revision = 0;
   for (const [id, markdown] of Object.entries(sections)) {
     const heading = document.getElementById(id)?.querySelector(":scope > h2");
     if (!heading) continue;
@@ -232,7 +238,6 @@ function initializeSectionCopy(t) {
     heading.after(button);
 
     let reset;
-    let revision = 0;
     button.addEventListener("click", async () => {
       const current = ++revision;
       try {
