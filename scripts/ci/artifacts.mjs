@@ -20,7 +20,39 @@ const API_ROOT = "https://api.github.com/repos";
 const SHA = /^[0-9a-f]{40}$/iu;
 const TASK_HASH = /^[a-f0-9]{16}$/u;
 
-export function classifyFailure({
+export function classifyFailure(input) {
+  return (
+    comparisonFailure(input) ??
+    sourceFailure(input.mainRun, input) ??
+    classifyBlobs(input.diagnostics, input.blobs)
+  );
+}
+
+export async function classifyFailureWithBlobLookup(input, lookup) {
+  return (
+    comparisonFailure(input) ??
+    sourceFailure(
+      input.mainRun,
+      input.verifySource ? await input.verifySource() : input,
+    ) ??
+    classifyBlobs(input.diagnostics, await lookup())
+  );
+}
+
+function sourceFailure(mainRun, { executionSourcesVerified, ancestry }) {
+  if (executionSourcesVerified !== true)
+    return outcome(
+      "unknown",
+      "checkout_sources_not_verified_against_api_commits",
+    );
+  if (ancestry?.status !== "ahead" && ancestry?.status !== "identical")
+    return outcome("unknown", "main_head_not_proven_ancestor_of_tested_base");
+  if (ancestry?.mergeBaseSha !== mainRun?.head_sha)
+    return outcome("unknown", "main_head_is_not_the_verified_merge_base");
+  return null;
+}
+
+function comparisonFailure({
   repository,
   defaultBranch,
   run,
@@ -31,9 +63,6 @@ export function classifyFailure({
   mainJob,
   mainDiagnostics,
   mainContext,
-  executionSourcesVerified,
-  ancestry,
-  blobs,
 }) {
   const gates = {
     run_or_job_not_a_completed_failure: () =>
@@ -52,14 +81,8 @@ export function classifyFailure({
       !Array.isArray(mainDiagnostics),
     static_task_context_missing_or_invalid: () =>
       !validContext(context) || !validContext(mainContext),
-    checkout_sources_not_verified_against_api_commits: () =>
-      executionSourcesVerified !== true,
     task_or_toolchain_identity_differs: () =>
       !sameExecutionContext(context, mainContext),
-    main_head_not_proven_ancestor_of_tested_base: () =>
-      ancestry?.status !== "ahead" && ancestry?.status !== "identical",
-    main_head_is_not_the_verified_merge_base: () =>
-      ancestry?.mergeBaseSha !== mainRun?.head_sha,
     owning_task_hash_differs: () =>
       !sameTaskHashes(diagnostics, context, mainContext),
   };
@@ -83,6 +106,10 @@ export function classifyFailure({
       );
     remaining.set(key, count - 1);
   }
+  return null;
+}
+
+function classifyBlobs(diagnostics, blobs) {
   const blobStatus = blobIdentityStatus(diagnostics, blobs);
   if (blobStatus !== "identical")
     return outcome(
@@ -124,10 +151,19 @@ export function pullRequestBaseSha(run, repository) {
   )
     return null;
   const base = run.pull_requests[0]?.base;
-  return sameGitHubRepository(base?.repo?.full_name, repository) &&
-    safeSha(base?.sha) !== null
-    ? base.sha
-    : null;
+  const repo = base?.repo;
+  if (safeSha(base?.sha) === null) return null;
+  const named = repo?.full_name !== undefined;
+  if (named && !sameGitHubRepository(repo.full_name, repository)) return null;
+  if (!named || repo.id !== undefined) {
+    if (
+      !isGitHubId(repo?.id) ||
+      !isGitHubId(run.repository.id) ||
+      Number(repo.id) !== Number(run.repository.id)
+    )
+      return null;
+  }
+  return base.sha;
 }
 
 export function safeSha(value) {

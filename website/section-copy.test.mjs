@@ -37,6 +37,36 @@ await test("copy one guide section and recover from a denied clipboard write", a
   assert.doesNotMatch(text, /## 3\. Connect REA/);
   assert.ok(text.endsWith(`${origin}/get-started/#choose-agent`));
 
+  await t.test(
+    "section copy works when translation loading fails",
+    async () => {
+      await page.evaluate(() => {
+        localStorage.setItem(
+          "rea-github-stars",
+          JSON.stringify({ stars: 1234, time: Date.now() }),
+        );
+      });
+      await page.route("**/assets/i18n.js", (route) => route.abort());
+      await page.reload();
+      const github = page.getByRole("link", {
+        name: "REA on GitHub (1,234)",
+        exact: true,
+      });
+      await github.waitFor({ timeout: 5000 });
+      assert.equal(await github.getAttribute("title"), "REA on GitHub (1,234)");
+      await button.waitFor();
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await button.press("Enter");
+      await page
+        .locator("#choose-agent .section-copy:text-is('Copied')")
+        .waitFor();
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        text,
+      );
+    },
+  );
+
   await page.context().clearPermissions();
   const session = await page.context().newCDPSession(page);
   await session.send("Browser.setPermission", {
@@ -61,4 +91,106 @@ await test("copy one guide section and recover from a denied clipboard write", a
   await field.press("Escape");
   assert.equal(await field.count(), 0);
   assert.ok(await button.evaluate((el) => document.activeElement === el));
+
+  await t.test(
+    "a late denial cannot replace a newer successful copy",
+    async () => {
+      await page.evaluate(() => {
+        const first = Promise.withResolvers();
+        window.denyFirstWrite = () => first.reject(new Error("Denied"));
+        let writes = 0;
+        navigator.clipboard.writeText = () =>
+          ++writes === 1 ? first.promise : Promise.resolve();
+      });
+      await button.press("Enter");
+      await button.press("Enter");
+      await page.evaluate(() => window.denyFirstWrite());
+      assert.equal(await field.count(), 0);
+      assert.equal(await button.textContent(), "Copied");
+      assert.ok(await button.evaluate((el) => document.activeElement === el));
+    },
+  );
+
+  await t.test(
+    "a late success cannot replace the retry's manual copy prompt",
+    async () => {
+      await page.evaluate(() => {
+        const first = Promise.withResolvers();
+        window.finishFirstWrite = first.resolve;
+        let writes = 0;
+        navigator.clipboard.writeText = () =>
+          ++writes === 1 ? first.promise : Promise.reject(new Error("Denied"));
+      });
+      await button.press("Enter");
+      await button.press("Enter");
+      await field.waitFor({ timeout: 5000 });
+      await page.evaluate(() => window.finishFirstWrite());
+      assert.equal(await button.textContent(), "Copy section as Markdown");
+      assert.equal(await field.inputValue(), text);
+      assert.ok(await field.evaluate((el) => document.activeElement === el));
+      await field.press("Escape");
+    },
+  );
+});
+
+await test("a stale code copy cannot replace another button's announcement or selection", async (t) => {
+  const browser = await chromium.launch({
+    executablePath: process.env.REA_BROWSER_EXECUTABLE,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route("https://rea.tools/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html>
+        <button data-copy="first">First</button><code id="first">one</code>
+        <button data-copy="second">Second</button><code id="second">two</code>
+        <p id="copy-status" role="status"></p>
+        <script src="main.js"></script>`,
+    }),
+  );
+  for (const file of ["main.js", "i18n.js"]) {
+    await page.route("https://rea.tools/" + file, (route) =>
+      route.fulfill({
+        path: fileURLToPath(new URL("public/assets/" + file, import.meta.url)),
+      }),
+    );
+  }
+  await page.goto("https://rea.tools/");
+  await page.evaluate(async () => {
+    await import("/i18n.js");
+    const first = Promise.withResolvers();
+    window.finishFirst = () => first.reject(new Error("Denied"));
+    navigator.clipboard.writeText = (text) =>
+      text === "one" ? first.promise : Promise.resolve();
+  });
+  const first = page.locator('[data-copy="first"]');
+  const second = page.locator('[data-copy="second"]');
+  await first.press("Enter");
+  await second.press("Enter");
+  await page.evaluate(() => window.finishFirst());
+  assert.equal(
+    await page.getByRole("status").textContent(),
+    "Code copied to clipboard.",
+  );
+  assert.equal(await page.evaluate(() => getSelection().toString()), "");
+  assert.equal(await first.textContent(), "First");
+  assert.equal(await second.textContent(), "Copied");
+
+  await page.evaluate(() => {
+    const first = Promise.withResolvers();
+    window.finishFirst = first.resolve;
+    navigator.clipboard.writeText = (text) =>
+      text === "one" ? first.promise : Promise.reject(new Error("Denied"));
+  });
+  await first.press("Enter");
+  await second.press("Enter");
+  await page.evaluate(() => window.finishFirst());
+  assert.equal(
+    await page.getByRole("status").textContent(),
+    "Code selected. Use your keyboard to copy it.",
+  );
+  assert.equal(await page.evaluate(() => getSelection().toString()), "two");
+  assert.equal(await first.textContent(), "First");
+  assert.equal(await second.textContent(), "Selected");
 });
