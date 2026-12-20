@@ -28,6 +28,22 @@ checked when a member is opened, including when a cached block suffices, and
 after its stream completes. Closing the reader cancels and joins outstanding
 streams before releasing its descriptor.
 
+## Distinguish an empty file from an empty directory
+
+Use the occurrence's `entry_kind` when comparing the inventory with an
+extraction. A zero-byte member with `hash_status: "verified"` can be a
+directory. For example, consider a bundle containing a zero-byte node
+named `assets` and a separate file named `file.txt`.
+
+| `format_metadata.flags` on `assets` | `entry_kind` | Output of `extract-artifact` in a new directory |
+| ----------------------------------- | ------------ | ----------------------------------------------- |
+| 0 or 4                              | `file`       | An empty `assets` file and `file.txt`           |
+| 1                                   | `directory`  | Only `file.txt`                                 |
+
+Both inventories have `complete` coverage. In the second case no files
+lie under `assets`, so extraction succeeds without creating that empty
+directory. Keep the inventory to account for such nodes.
+
 ## Compression, encryption and malformed input
 
 Data blocks and blocks-info tables compressed with none, LZMA, LZ4 or LZ4HC are
@@ -48,6 +64,19 @@ encryption/padding flag is interpreted by producer revision, and ambiguous
 revisions retain unknown layout coverage. Unread block counts and data offsets
 are null, never invented zeroes.
 
+When an inventory lists only the root, read `directory_status` alongside
+`engine_version` in the root's `format_metadata`. For example, a format 8
+bundle with `flags` 579 (`0x243`) can give three different results depending
+on the declared revision.
+
+- `2019.4.20f1` gives `encrypted`.
+- `0.0.0` gives `unsupported-layout` because the flag meaning is ambiguous.
+- `2021.3.32f1c1` uses the bit for padding. A readable directory gives
+  `available` and exposes its members.
+
+In the first two cases, `block_count`, `data_start` and `data_hash` are
+`null`. The inventory leaves the bundle's contents unknown.
+
 These are malformed-input errors: a declared size that excludes the bundle's
 header, directory or data blocks; node paths outside the block stream; and
 counts that cannot fit their table. A header cut off by the end of the file,
@@ -60,6 +89,25 @@ or engine version string, its NUL terminator has not been read yet, so
 Directory and data ranges use the declared bundle extent, so appended carrier
 bytes neither replace an end-positioned directory nor become members. Coverage
 is then unknown, and a limitation gives their length and starting offset.
+
+## Extract a readable member from a partially readable bundle
+
+If the directory is available but a block uses unsupported compression,
+check `hash_status` on each member. For example, suppose `first.txt` fits
+in a plain block and `second.txt` occupies a separate block with compression
+code 4. Inventory reports `unknown` coverage, with `verified` for the first
+member and `unavailable` for the second. Extracting both fails without
+publishing either file.
+
+Run `rea inspect-artifact ./sample.bundle --detail complete --json` and
+find `first.txt` in the inventory substep. Set `first_id` to that row's
+`occurrence_id` and select it alone in a new output directory:
+
+```sh
+rea extract-artifact ./sample.bundle --occurrence-id "$first_id" --output-root "$PWD/selected" --json
+```
+
+This reads the first member without decoding the second block.
 
 ## Resource bounds
 

@@ -67,9 +67,29 @@ manifests.
 `engine` reports the `Microsoft.VisualStudio.Code.Engine` property and
 `engines.vscode` range, with `disagreement` when both are present and differ.
 `target_platform` is the vsixmanifest Identity `TargetPlatform`.
-`entry_points.main` and `entry_points.browser` are the package.json paths
-resolved under `extension/`, each with `present` true when that ZIP member
-exists.
+`entry_points.main` and `entry_points.browser` report the lookup results
+under `extension/`. When `present` is true, find every row in `contents` with
+the returned `path`. It can differ from the manifest spelling.
+
+For example, if `main` is `"./entry.js"`, both `extension/entry.js` and
+`./extension/entry.js` have the logical path `extension/entry.js`. The
+report can show `present: true` and complete inventory coverage even when
+those two members contain different bytes. Compare their stored `name`
+and `uncompressed_size` and check `limitations` before attributing code to
+a single member.
+
+The same collision on `extension/package.json` has a different effect.
+REA requires a unique package manifest, so `package_identity` and
+`entry_points.main` are both null even when one copy declares a main file.
+
+For example, suppose `extension/package.json` declares `"main": "./out"`
+and the archive contains both `extension/out/start.js` and
+`extension/out/index.js`. If `extension/out/package.json` declares
+`"main": "./start.js"`, REA selects `extension/out/start.js`. Change only
+the nested declaration to `"main": "./missing.js"` with no such file and
+REA falls back to `extension/out/index.js`. Both results have
+`present: true`. Compare the returned path with the nested declaration
+before concluding that the packaged entry matches the intended file.
 
 `activation_events` lists each package.json event with `eager` true for `*`
 and `onStartupFinished`. `contributes` lists contribute key names and counts.
@@ -93,7 +113,24 @@ to recover both translations.
 `extension_dependencies` and `extension_pack` keep both
 manifests' declared ids and a `disagreement` flag. A side is `null` when its
 manifest was missing or could not be read, and `disagreement` is only true
-when both sides were read. `capabilities.untrusted_workspaces` /
+when both sides were read.
+
+Before treating `disagreement: false` as agreement, check both arrays.
+When both are present, REA compares sets of case-sensitive IDs. For
+example, suppose the vsixmanifest declares `one.a,two.b` in
+`Microsoft.VisualStudio.Code.ExtensionDependencies`.
+
+| `extensionDependencies` in package.json | Reported `package_json` | `disagreement` |
+| --------------------------------------- | ----------------------- | -------------- |
+| `["two.b", "one.a"]`                    | `["two.b", "one.a"]`    | `false`        |
+| `["one.a", "one.a", "two.b"]`           | `["one.a", "two.b"]`    | `false`        |
+| `["ONE.a", "two.b"]`                    | `["ONE.a", "two.b"]`    | `true`         |
+| `[]`                                    | `[]`                    | `true`         |
+
+Use the original manifests to check for repeated declarations. The
+reported arrays keep the first occurrence of each ID.
+
+`capabilities.untrusted_workspaces` /
 `virtual_workspaces` and `enabled_api_proposals` come from package.json when
 present. `extension_kind` is the package.json `extensionKind`. When
 package.json declares none, it is the vsixmanifest
@@ -115,6 +152,24 @@ scripts, and nested archives with byte length, SHA-256 when hashed, and
 `classification` `observed` (magic bytes) or `inferred` (name or Unix
 executable bit). Member kinds are ZIP-name and magic conventions, not a
 runtime load inventory.
+
+### Check the basis for a member classification
+
+The hash budget can change how a member is classified. For example,
+suppose `extension/module.wasm` and `extension/other.dat` contain the
+same 128 bytes beginning with the WebAssembly magic. Compare the two
+reports for this package.
+
+```sh
+rea inspect-vsix-package demo.vsix --max-member-bytes 127 --detail complete --json
+rea inspect-vsix-package demo.vsix --max-member-bytes 128 --detail complete --json
+```
+
+At 127 bytes, `interesting_members` lists `module.wasm` as `inferred`
+with `sha256: null`. At 128 bytes it reports `observed` with a digest.
+Both files appear in `contents`, but `other.dat` stays outside
+`interesting_members` in both reports. Check the full member list
+before concluding that every file with a particular signature was found.
 
 ## Limits and failures
 

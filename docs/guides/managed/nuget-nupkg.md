@@ -59,6 +59,25 @@ element is absent or holds other text. Missing fields are `null`. In
 the `.nuspec` and OPC relationships, XML end-of-line handling maps CRLF and
 lone CR to LF. When no `.nuspec` can be selected, `identity` is `null`.
 
+A missing package ID can occur after successful manifest selection.
+For example, inspect a package whose only member is `Demo.nuspec`
+with `rea inspect-nuget-nupkg mixed.nupkg --detail complete --json`.
+
+```xml
+<package><metadata>
+  <Id>Demo</Id>
+  <version>1.2.3</version>
+  <Authors>Me</Authors>
+  <Description>Test</Description>
+</metadata></package>
+```
+
+The result has `coverage.status: "complete"`, `nuspec.path: "Demo.nuspec"`
+and `identity.id: null`. Both `identity.authors` and `identity.description`
+contain their text. Changing just the opening and closing `Id` tags to
+`id` gives `identity.id: "Demo"`. Check the selected XML before falling
+back to a package ID inferred from a filename.
+
 `license` reports the `.nuspec` license element. `type` is `expression` or
 `file` after a case-insensitive match, and `null` for missing or unrecognized
 types. `value` is the element text. `repository` reports `type`, `url`, `commit`,
@@ -73,10 +92,28 @@ relationship diagnostics apply the same exclusion.
 `target_framework` and dependencies (`id`, `version` range as spelled,
 `include`, `exclude`). Ungrouped dependencies appear
 as a group with `target_framework: null` when the `.nuspec` has no `<group>`.
-Beside `<group>` elements, in any `<dependencies>` element, they are omitted and
+Beside NuGet `<group>` elements, in any `<dependencies>` element, they are omitted and
 a limitation gives their count: NuGet's restore-time reader ignores them, and
 `nuget pack` refuses that mix. Version ranges are recorded as text; restore
 results are unknown.
+
+Check the XML namespace before treating a group as a NuGet declaration.
+For example, suppose the package uses the default NuGet namespace and
+contains these dependencies.
+
+```xml
+<dependencies xmlns:ext="urn:example">
+  <ext:group targetFramework="net8.0">
+    <ext:dependency id="Grouped" />
+  </ext:group>
+  <dependency id="Declared" version="1.0" />
+</dependencies>
+```
+
+The foreign group leaves `Declared` visible with `target_framework: null`.
+Bind `ext` to the same namespace as the package instead and the result
+changes to `Grouped` under `net8.0`, with one omitted ungrouped dependency
+in `limitations`. The prefix itself can stay the same.
 
 `contents` lists file ZIP members with the stored ZIP `name`, a logical `path`
 (backslashes as `/`, leading `./` removed), uncompressed and compressed sizes,
@@ -102,15 +139,26 @@ still succeeds with a limitation. OPC part names match without regard to ASCII
 case. Multiple equivalent ZIP member names leave the manifest ambiguous, even
 when the target exactly spells one member name.
 
-The `.nuspec` is chosen from a unique OPC relationship with Type
-`http://schemas.microsoft.com/packaging/2010/07/manifest` when that target
-exists in the ZIP. `TargetMode` must be omitted or exactly `Internal` for
+REA selects a single ZIP member across eligible OPC relationships with
+Type `http://schemas.microsoft.com/packaging/2010/07/manifest`. Several
+relationships can resolve to that same member.
+`TargetMode` must be omitted or exactly `Internal` for
 the relationship to select a package member. Both `Relationships` and
 `Relationship` must use the OPC relationships namespace. The inspector skips
 other child elements and considers eligible relationships beside them.
-Without an eligible target, it
-uses a unique `.nuspec` at the package root. Multiple conflicting manifests
-are not decoded.
+
+Check `nuspec.path` and `nuspec.source` to identify which member supplied
+the package identity. For example, consider a ZIP containing `Root.nuspec`
+and `content/Other.nuspec`.
+
+- With no eligible target, REA selects `Root.nuspec` with source
+  `root-nuspec`.
+- Targets `/CONTENT/OTHER.nuspec` and `/content/./Other.nuspec` both select
+  `content/Other.nuspec` with source `opc-relationship`. Its role in
+  `contents` remains `content`.
+- Change the second target to `/Root.nuspec` and the relationships select
+  two different members. Both `nuspec` and `identity` become `null` even
+  though only one manifest is at the root.
 
 ## Limits and failures
 

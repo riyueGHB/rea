@@ -1504,6 +1504,22 @@ counts revisions, not distinct Unknown IDs. It does not retain records in a
 separate or background MCP server process. To retain records across calls in an
 active MCP session, use the MCP tool `import_evidence_bundle` in that session.
 
+For CLI imports, pass the file written by `--evidence_output`. Redirecting
+the command's JSON to a file saves a different document. For example,
+use a small build directory and a fresh bundle path.
+
+```bash
+rea inspect-artifact ./build --detail summary --evidence_output bundle.json --json > summary.json
+rea evidence-import bundle.json --json
+```
+
+Here `summary.json` contains the summary and a receipt. Its
+`evidence_bundle.path` identifies the file to import. Using the summary
+itself can produce `evidence_integrity_mismatch` even with a freshly
+generated bundle. Redirecting `--detail complete --json` instead saves
+one Evidence record, which `evidence-import` rejects with `invalid_request`.
+Check which file you supplied before recreating the analysis.
+
 `rea compare` compares records by Evidence identity and explicit pairs. It does
 not read artifact contents: the inventories of two builds are unresolved
 records, or one opaque change when you pair them. Use `compare-artifacts`,
@@ -1669,6 +1685,22 @@ ignore policy is required before enumerating a directory that can be opened;
 an unreadable or invalid policy still fails the import. Project negations cannot
 override defaults or caller exclusions; caller patterns retain their own ordered
 negations. Configured secret exclusions remain final.
+
+In the `--exclude-paths` example above, `!keep.generated` restores a
+root-level `keep.generated`. It cannot restore `vendor/keep.generated`
+because `vendor/` stops traversal at the directory. To keep that file,
+exclude the directory's children and leave the directory open for traversal.
+
+```bash
+rea import-reference-source ./source --detail summary \
+  --exclude-paths '["vendor/*","*.generated","!keep.generated"]' --json
+```
+
+With no other exclusions, `outline.entries` now includes both copies of
+`keep.generated`. A sibling such as `vendor/pkg.js` appears in
+`exclusions` with pattern `vendor/*`. Check the excluded path before
+increasing the outline depth. A deeper outline cannot reveal a file the
+importer never visited.
 
 `--outline-depth` requires `--detail summary` and accepts a nonnegative safe
 integer. Depth 1 shows root children, depth 2 (the default) also shows their
@@ -2048,6 +2080,9 @@ backing up client settings or starting registration. Its `--agent` and
 `--command`/`-c` options accept spaced and equals forms. Values must be nonempty; a following flag does not satisfy a spaced option's
 missing value.
 
+Registration reports and schemas are complete documents. Use `--format json`,
+`yaml`, `md`, or `toon`. REA rejects JSONL, CSV and TSV before writing settings.
+
 Registration command text is a launcher format, not a shell program. ASCII spaces
 separate words; single and double quotes delimit adjacent fragments of a word.
 Backslashes, tabs, variables and shell punctuation are literal data. Quoted empty
@@ -2123,6 +2158,10 @@ Token counting and token windows require a complete formatted string. For struct
 TOON output, every selected key and string must contain well-formed UTF-16,
 including values outside the requested token window. Use `--filter-output` to
 select a representable field, or JSON or YAML to retain unpaired surrogates.
+YAML preserves trailing blank lines in selected text. For example, parsing
+the YAML output for `"report\n\n"` returns exactly two trailing line breaks.
+Double-quoted YAML strings use JSON escapes without line wrapping to preserve
+single-space lines and characters that span multiple UTF-16 code units.
 Use `--json` to stream the result without TOON staging or to save it for a
 JSON consumer. Valued output flags (`--format`, `--filter-output`,
 `--token-limit`, `--token-offset`) accept `--flag value` or `--flag=value`; a
@@ -2130,6 +2169,12 @@ missing value fails with `MISSING_OUTPUT_VALUE` before the command runs.
 Malformed format values and invalid token bounds fail with `INVALID_OUTPUT_VALUE`
 before command execution. These errors use YAML or JSONL when selected and
 JSON otherwise.
+
+Use `--format json` for a complete report from `mcp add`, `config --set`,
+`config --unset`, `evidence-export`, `setup --yes` or `update`. These commands reject JSON Lines
+before making changes because their reports have no JSON Lines collection.
+Configuration writes and Evidence exports also reject CSV and TSV. Their
+reports contain setting names or summary counts, with no rows of named fields.
 
 For TOON and Markdown, token limits and offsets must be nonnegative safe
 integers. `--token-offset 0` starts at the beginning and returns the whole
@@ -2211,11 +2256,29 @@ takes precedence. For array results, an exact key in any record takes
 precedence for the entire selection. To request a literal leading space or
 tab explicitly, put the path first or begin it with a dot, as in `setting,. source`.
 
+When scripting a successful JSON object result, check that each requested
+key exists. A missing key can still give exit status `0`. For example, run
+these commands with `GHIDRA_INSTALL_DIR` unset in both the environment and
+the user configuration.
+
+```sh
+rea config --get GHIDRA_INSTALL_DIR --json --filter-output value
+rea config --get GHIDRA_INSTALL_DIR --json --filter-output values
+rea config --get GHIDRA_INSTALL_DIR --json --filter-output setting,value
+```
+
+The first command prints `null` because the single selected field exists
+and has no configured value. The extra `s` in the second selector names
+a missing field, so the result is `{}`. The third command retains the
+keys in `{"setting":"GHIDRA_INSTALL_DIR","value":null}`. Selecting
+`setting,values` would leave only `setting` in that object.
+
 Array selectors retain an array result: `rows[0].name` selects the first row,
 and `rows[-1].name` selects the last. A slice excludes its end index;
 `rows[1,]` selects from the second row onward, `rows[,2]` selects the first two,
-and `rows[]` selects every row. `[index]` requires a finite integer. An index
-outside the array selects no rows.
+and `rows[]` selects every row. `[index]` requires a finite integer. A doubled
+opening bracket in a single index, such as `rows[[0]`, fails before the command
+runs. An index outside the array selects no rows.
 
 Sibling array slices that select different fields are combined by original row
 index and emitted in source order, regardless of selector order. Selecting a

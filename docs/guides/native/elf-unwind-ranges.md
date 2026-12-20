@@ -124,6 +124,21 @@ A CIE whose augmentation has a letter other than `z`, `L`, `P`, `R`, `S`, or
 FDEs are not decoded either. A limitation counts those FDEs and coverage is
 `partial`.
 
+Use `cie_index` as a key when joining a range to its CIE. Array positions
+start at zero on each page, while CIE indices carry over between pages.
+For example, inspect a file with two ranges that use different CIEs.
+
+```sh
+rea inspect-elf-unwind-ranges program --offset 0 --limit 1 --json
+rea inspect-elf-unwind-ranges program --offset 1 --limit 1 --json
+```
+
+If the first range references CIE 0 and the second references CIE 1,
+the second result has `ranges[0].cie_index: 1` and `cies[0].index: 1`.
+There is no `cies[1]` on that page. In a script, look up the row with
+`cies.find(cie => cie.index === range.cie_index)` before reading its
+augmentation or return-address register.
+
 `ranges` is one page of FDEs. Each range has `start`, `end`, decimal `size`,
 the containing `SHF_ALLOC` section, an exact symbol name when a symbol starts
 at that address, the CIE index, LSDA, and personality. A function symbol is
@@ -161,6 +176,20 @@ skipped, and `coverage.status` is `partial`.
 `coverage` counts every decoded range, every decoded CIE, how many ranges
 match a symbol, and how many do not. `examined_records` counts CIE and FDE records visited, including
 records that could not be decoded.
+
+Use `page.total` when counting ranges. Subtracting `total_cies` from
+`examined_records` can overcount even with `complete` coverage. For
+example, take a table with two CIEs, two ordinary FDEs and a search
+header matching those two ranges.
+
+| Additional FDE                               | `examined_records` | `page.total` | `coverage.status` |
+| -------------------------------------------- | ------------------ | ------------ | ----------------- |
+| None                                         | 4                  | 2            | `complete`        |
+| One discarded FDE with initial location zero | 5                  | 2            | `complete`        |
+
+Both reports can have `eh_frame_hdr_agreement: "agree"`. The extra
+record contributes no range. Check the discarded FDE count in
+`limitations` before treating the difference as a missing page.
 
 A missing `.eh_frame` section and a missing `PT_GNU_EH_FRAME` segment are
 observed absence of those declarations. That absence is not proof the image
