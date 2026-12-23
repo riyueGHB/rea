@@ -59,14 +59,17 @@ function recordRange(range, firstByLine, additionalRanges) {
   return true;
 }
 
-function hasCanonicalLocations(hits, map, keys) {
-  if (Array.isArray(map) || Object.keys(map).length !== keys.length)
+function counterId(table, index) {
+  return table.sparse?.[index] ?? index;
+}
+
+function hasCanonicalLocations(hits, map, { size, sparse }) {
+  if (sparse || Array.isArray(map) || Object.keys(map).length !== size)
     return false;
   const firstByLine = new Map();
   const additionalRanges = new Set();
   const names = new Set();
-  for (let id = 0; id < keys.length; id++) {
-    if (keys[id] !== id) return false;
+  for (let id = 0; id < size; id++) {
     const entry = map[id];
     let range = entry;
     if (hits === "f") {
@@ -89,16 +92,16 @@ function alignedIds(merged, map, counters, { firstPair, packed, counterIds }) {
     const current = merged[hits];
     const previousLocations = merged[locations];
     const nextLocations = map[locations];
-    const keys = counterIds(
+    const table = counterIds(
       current,
       previousLocations,
       nextLocations,
       packed ? next.length : Object.keys(next).length,
     );
-    if (!keys) return;
-    ids[hits] = keys;
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
+    if (!table) return;
+    ids[hits] = table;
+    for (let i = 0; i < table.size; i++) {
+      const key = counterId(table, i);
       if (!matchingCounts(current[key], next[key], hits === "b")) return;
     }
     if (
@@ -106,17 +109,25 @@ function alignedIds(merged, map, counters, { firstPair, packed, counterIds }) {
       (previousLocations !== nextLocations ||
         Array.isArray(current) ||
         (!packed && Array.isArray(next)) ||
-        !hasCanonicalLocations(hits, nextLocations, keys))
+        !hasCanonicalLocations(hits, nextLocations, table))
     )
       return;
   }
   return ids;
 }
 
+function addCounts(target, source, ids) {
+  for (let i = 0; i < ids.size; i++) {
+    const key = counterId(ids, i);
+    target[key] += source[key];
+  }
+}
+
 function addHits(merged, file, ids) {
-  for (const key of ids.s) merged.s[key] += file.s[key];
-  for (const key of ids.f) merged.f[key] += file.f[key];
-  for (const key of ids.b) {
+  addCounts(merged.s, file.s, ids.s);
+  addCounts(merged.f, file.f, ids.f);
+  for (let j = 0; j < ids.b.size; j++) {
+    const key = counterId(ids.b, j);
     const counts = file.b[key];
     for (let i = 0; i < counts.length; i++) merged.b[key][i] += counts[i];
   }
@@ -125,6 +136,7 @@ function addHits(merged, file, ids) {
 function decode(encoded, maxOutputLength = constants.MAX_STRING_LENGTH) {
   return zstdDecompressSync(Buffer.from(encoded, "base64"), {
     maxOutputLength,
+    chunkSize: 128 * 1024,
   });
 }
 
@@ -202,6 +214,9 @@ const locationPacking = new Map([
   ["v6:", "ranges"],
   ["v7:", "deltas"],
   ["v8:", "rows"],
+  ["v9:", "short-ranges"],
+  ["v10:", "numeric"],
+  ["v11:", "omitted"],
 ]);
 
 function createCoverageMerger(coverage) {
@@ -209,29 +224,35 @@ function createCoverageMerger(coverage) {
   const counterIds = (table, current, next, size) => {
     const cached = alignmentByTable.get(table);
     if (cached && current === next && cached.locations === current)
-      return cached.keys.length === size ? cached.keys : undefined;
+      return cached.size === size ? cached : undefined;
     const keys = Object.keys(table);
     if (keys.length !== size) return;
+    let dense = true;
     for (let i = 0; i < keys.length; i++) {
-      const key = keys[i] === String(i) ? i : keys[i];
+      const key = keys[i];
       if (!next[key] || current[key] !== next[key]) return;
-      keys[i] = key;
+      if (key !== String(i)) dense = false;
     }
+    const alignment = {
+      locations: current,
+      size,
+      sparse: dense ? undefined : keys,
+    };
     if (current === next && typeof table === "object")
-      alignmentByTable.set(table, { locations: current, keys });
-    return keys;
+      alignmentByTable.set(table, alignment);
+    return alignment;
   };
   let previous;
   return (report) => {
     if (typeof report !== "string") return coverage.merge(report);
     let files;
-    const prefix = report.slice(0, 3);
+    const prefix = report.slice(0, report.indexOf(":") + 1);
     const packedMaps = locationPacking.get(prefix);
     const compact = packedMaps !== undefined || prefix === "v4:";
     if (compact || prefix === "v3:") {
-      const end = report.indexOf(":", 3);
+      const end = report.indexOf(":", prefix.length);
       if (end < 0) throw new Error("Missing coverage counters");
-      const encoded = report.slice(3, end);
+      const encoded = report.slice(prefix.length, end);
       previous = readLocations(previous, encoded, packedMaps);
       files = JSON.parse(
         decode(report.slice(end + 1), previous.remaining).toString(),

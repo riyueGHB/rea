@@ -9,11 +9,34 @@ function validRange(startLine, startColumn, endLine, endColumn) {
   );
 }
 
+const rangeRadix = 100;
+const fitsDigit = (value) => value >= 0 && value < rangeRadix;
+
+const omittedRange = -1;
+
+function omittedPosition(value) {
+  if (!value || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  for (const key in value) {
+    if (value[key] !== undefined) return false;
+  }
+  return true;
+}
+
+function packIncompleteRange(range) {
+  if (!omittedPosition(range.start) || !omittedPosition(range.end))
+    return range;
+  const keys = Object.keys(range);
+  return keys.length === 2 && keys[0] === "start" && keys[1] === "end"
+    ? omittedRange
+    : range;
+}
+
 function pack(range, lines) {
   if (!range || typeof range !== "object" || Array.isArray(range)) return;
   const { start, end } = range;
+  if (!validRange(start?.line, start?.column, end?.line, end?.column))
+    return packIncompleteRange(range);
   if (
-    !validRange(start?.line, start?.column, end?.line, end?.column) ||
     Object.keys(range).length !== 2 ||
     Object.keys(start).length !== 2 ||
     Object.keys(end).length !== 2
@@ -24,18 +47,45 @@ function pack(range, lines) {
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(span))
     return range;
   lines.previous = start.line;
+  if (end.column === null || end.column === Infinity) {
+    if (fitsDigit(offset) && fitsDigit(start.column) && fitsDigit(span))
+      return (span * rangeRadix + offset) * rangeRadix + start.column + 1;
+    return span === 0 ? [offset, start.column] : [offset, start.column, span];
+  }
   return [offset, start.column, span, end.column];
 }
 
+function validNumericRange(range, lines) {
+  return (
+    lines?.numeric &&
+    Number.isInteger(range) &&
+    range >= 1 &&
+    range <= rangeRadix ** 3
+  );
+}
+
 function unpack(range, lines) {
-  if (!Array.isArray(range))
-    return range && typeof range === "object" ? range : undefined;
-  let [startLine, startColumn, endLine, endColumn] = range;
-  if (
-    range.length !== 4 ||
-    !validRange(startLine, startColumn, endLine, endColumn)
-  )
-    return;
+  let startLine, startColumn, endLine, endColumn;
+  if (typeof range === "number") {
+    if (range === omittedRange && lines?.omitted) return { start: {}, end: {} };
+    if (!validNumericRange(range, lines)) return;
+    const value = range - 1;
+    const delta = Math.floor(value / rangeRadix);
+    startLine = delta % rangeRadix;
+    startColumn = value % rangeRadix;
+    endLine = Math.floor(delta / rangeRadix);
+    endColumn = null;
+  } else {
+    if (!Array.isArray(range))
+      return range && typeof range === "object" ? range : undefined;
+    [startLine, startColumn, endLine, endColumn] = range;
+    if (range.length !== 4) {
+      if (!lines?.short || (range.length !== 2 && range.length !== 3)) return;
+      if (range.length === 2) endLine = 0;
+      endColumn = null;
+    }
+    if (!validRange(startLine, startColumn, endLine, endColumn)) return;
+  }
   if (lines) {
     startLine += lines.previous;
     endLine += startLine;
@@ -49,11 +99,15 @@ function unpack(range, lines) {
   };
 }
 
+function packedLocation(value) {
+  return Array.isArray(value) || typeof value === "number";
+}
+
 const functionKeys = ["name", "decl", "loc", "line"];
 const branchKeys = ["loc", "type", "locations", "line"];
 
 function canOmitLine(row, loc, expectedKeys) {
-  if (!Array.isArray(loc) || row.line !== row.loc.start.line) return false;
+  if (!packedLocation(loc) || row.line !== row.loc.start.line) return false;
   const keys = Object.keys(row);
   if (keys.length !== expectedKeys.length) return false;
   for (let i = 0; i < keys.length; i++) {
@@ -67,7 +121,7 @@ function validRow(row, format) {
     format === "rows" &&
     row.length === 3 &&
     typeof row[0] === "string" &&
-    Array.isArray(row[2])
+    packedLocation(row[2])
   );
 }
 
@@ -93,9 +147,16 @@ function branchRow(row, convert, format) {
   const loc = convert(packed ? row[2] : row?.loc);
   const entries = packed ? row[1] : row?.locations;
   if (!loc || !Array.isArray(entries)) return;
+  if (packed) {
+    for (let i = 0; i < entries.length; i++) {
+      const value = convert(entries[i]);
+      if (!value) return;
+      entries[i] = value;
+    }
+    return { loc, type: row[0], locations: entries, line: loc.start.line };
+  }
   const locations = entries.map(convert);
   if (locations.includes(undefined)) return;
-  if (packed) return { loc, type: row[0], locations, line: loc.start.line };
   if (
     format === "pack" &&
     typeof row.type === "string" &&
@@ -130,7 +191,16 @@ export function packRanges(tables) {
 }
 
 export function unpackRanges(tables, format) {
+  const omitted = format === "omitted";
+  const numeric = omitted || format === "numeric";
+  const short = numeric || format === "short-ranges";
   const lines =
-    format === "deltas" || format === "rows" ? { previous: 0 } : undefined;
-  return transform(tables, (range) => unpack(range, lines), format);
+    format === "deltas" || format === "rows" || short
+      ? { previous: 0, short, numeric, omitted }
+      : undefined;
+  return transform(
+    tables,
+    (range) => unpack(range, lines),
+    short ? "rows" : format,
+  );
 }
