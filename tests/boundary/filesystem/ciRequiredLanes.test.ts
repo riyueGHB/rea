@@ -658,11 +658,14 @@ it("requires each named SQLite compatibility test while retaining both directory
       "tests/boundary/sqlite/",
     ]),
   );
-  const steps = z
-    .array(z.object({ run: z.string().optional() }))
-    .parse((await workflow("sqlite-runtime.yml")).jobs.sqlite?.steps);
+  const steps = stepsSchema.parse(
+    (await workflow("sqlite-runtime.yml")).jobs.sqlite?.steps,
+  );
   const sqlite = steps.find((step) =>
     step.run?.includes("npm run test:sqlite:run"),
+  );
+  expect(sqlite?.env?.NODE_COMPILE_CACHE).toBe(
+    "${{ runner.temp }}/sqlite-bytecode",
   );
   expect(sqlite?.run?.trim().split("\n")).toEqual([
     "npm run --ignore-scripts --if-present pretest:sqlite",
@@ -1213,6 +1216,9 @@ it("keeps fast feedback separate from complete qualification", async () => {
   );
   expect(fast?.run).not.toContain("--coverage");
   expect(full?.if).toBe("needs.changes.outputs.tier == 'full'");
+  expect(full?.run).toBe(
+    "node --run test:ci:shard:run -- --shard=${{ matrix.shard }} --coverage.reporter=text-summary",
+  );
 });
 
 it("retains and uploads the verified package only on full Linux x64 runs", async () => {
