@@ -4,12 +4,14 @@ import {
   CLI_BUILTIN_FLAGS,
   CLI_COMPLETION_SHELLS,
   cliCompletionShell,
-  OUTPUT_SWITCHES,
+  isCliOutputSwitch,
   VALUED_OUTPUT_FLAGS,
   type CliGlobalArguments,
 } from "../cliBuiltinArguments.js";
 import {
+  CLI_DOCUMENT_OUTPUT_FORMATS,
   CLI_OUTPUT_FORMATS,
+  discoveryDocumentFlag,
   isTableFormat,
   readCliOutputArguments,
 } from "./cliOutput.js";
@@ -22,14 +24,18 @@ import {
   type CompletionCommand,
 } from "./completionProtocol.js";
 import type { RecordedCliRootCommand } from "../recordedCliCommandRegistrations.js";
-import { parseRegisteredCliArguments } from "./argvParser.js";
+import { parseCliArgv, parseRegisteredCliArguments } from "./argvParser.js";
 import {
   cliCommand,
   cliCommands,
   reportFormatsFor,
 } from "./commandRegistry.js";
 import { COMPLETIONS_DESCRIPTION, MCP_GROUP_DESCRIPTION } from "./discovery.js";
-import { MCP_SUBCOMMANDS } from "./mcpBuiltinCommands.js";
+import {
+  isMcpRegistrationCommand,
+  mcpAddOutputFormats,
+  MCP_SUBCOMMANDS,
+} from "./mcpBuiltinCommands.js";
 import type { CliCompletionInput, CliInstance } from "./types.js";
 import { MCP_DOCTOR_ALIAS, MCP_DOCTOR_OPTIONS } from "./mcpDoctorOptions.js";
 
@@ -68,17 +74,42 @@ export const completionHelpNote = (
   return "Zsh: initialize completion with `autoload -Uz compinit; compinit` before evaluating the zsh hook. If your shell already runs compinit, place the hook after it.\n";
 };
 
+const completionFormats = (cli: CliInstance, global: CliGlobalArguments) => {
+  const { command, flags } = global;
+  if (isMcpRegistrationCommand(global)) return mcpAddOutputFormats(flags);
+  if (flags.has("--version") || discoveryDocumentFlag(flags) !== undefined)
+    return CLI_DOCUMENT_OUTPUT_FORMATS;
+  if (command[0] === "mcp")
+    return (
+      MCP_SUBCOMMANDS.get(command[1] ?? "")?.globalOptions?.formats ??
+      CLI_OUTPUT_FORMATS
+    );
+  const entry = cliCommand(cli, command[0] ?? "");
+  if (entry === undefined) return CLI_OUTPUT_FORMATS;
+  const { definition } = entry;
+  if (typeof definition.reportFormats !== "function")
+    return definition.reportFormats ?? CLI_OUTPUT_FORMATS;
+  const argv = command.slice(1);
+  if (
+    argv.at(-1) === "--format" &&
+    !global.optionValueIndices.has(global.commandIndices.at(-1)!)
+  )
+    argv.pop();
+  const parsed = parseCliArgv(argv, definition);
+  return (
+    reportFormatsFor(
+      definition,
+      parsed.ok ? parsed.value.options : undefined,
+    ) ?? CLI_OUTPUT_FORMATS
+  );
+};
+
 const standardGlobals = (
   cli: CliInstance,
-  before: readonly string[],
+  global: CliGlobalArguments,
 ): z.ZodObject => {
-  const root = before.length === 0;
-  const entry = cliCommand(cli, before[0] ?? "");
-  const declared =
-    before[0] === "mcp"
-      ? MCP_SUBCOMMANDS.get(before[1] ?? "")?.globalOptions?.formats
-      : entry && reportFormatsFor(entry.definition);
-  const formats = declared ?? CLI_OUTPUT_FORMATS;
+  const root = global.command.length === 0;
+  const formats = completionFormats(cli, global);
   const format = z.enum(formats).optional();
   const tables = formats.some(isTableFormat);
   const valued = [...VALUED_OUTPUT_FLAGS].filter(
@@ -190,11 +221,8 @@ export const createCliCompletions = (
       return true;
     }
     const { current, prefixLength } = request;
-    const {
-      command: before,
-      commandIndices,
-      optionValueIndices,
-    } = parseRegisteredCliArguments(cli, request.before);
+    const global = parseRegisteredCliArguments(cli, request.before);
+    const { command: before, commandIndices, optionValueIndices } = global;
     const isValue = (index: number) =>
       optionValueIndices.has(commandIndices[index]!);
     if (before.some((word, index) => word === "--" && !isValue(index))) {
@@ -226,7 +254,7 @@ export const createCliCompletions = (
             {
               schema: doctor
                 ? MCP_DOCTOR_OPTIONS.extend({ timings: z.boolean().optional() })
-                : standardGlobals(cli, before),
+                : standardGlobals(cli, global),
               alias: doctor ? MCP_DOCTOR_ALIAS : { help: "h" },
             },
           );
@@ -261,7 +289,7 @@ export const createCliCompletions = (
       if (
         CLI_BUILTIN_FLAGS.has(flag) &&
         flag !== "--schema" &&
-        !OUTPUT_SWITCHES.has(flag)
+        !isCliOutputSwitch(flag)
       )
         return false;
     if (!readCliOutputArguments(global).validation.ok) return false;
