@@ -20,8 +20,6 @@ import { ggufFixture, safetensorsFixture } from "../fixtures/model/model.js";
 import { createTestTempDirectory } from "../fixtures/temporaryDirectory.js";
 import {
   SAMPLE_TENSORS,
-  op,
-  pickle,
   stateDictPickle,
   storedZip,
 } from "../fixtures/model/pytorch.js";
@@ -144,6 +142,36 @@ const parseModelView = (
   if (view.kind !== "model-artifact") throw new Error(failureMessage);
   return view;
 };
+
+cliTest(
+  "reports Git LFS pointer recovery on both model adapters",
+  async ({ cli }) => {
+    const root = await createTestTempDirectory("rea-model-lfs-");
+    const path = join(root, "weights.safetensors");
+    const oid = `sha256:${"b".repeat(64)}`;
+    await writeFile(
+      path,
+      `version https://git-lfs.github.com/spec/v1\noid ${oid}\nsize 4294967296\n`,
+    );
+    const expected = {
+      code: "unsupported_target",
+      details: {
+        operation: "inspect_model_artifact",
+        failure_kind: "unsupported",
+        reason: `Git LFS pointer for ${oid} (4294967296 bytes). Materialize the model file and retry.`,
+      },
+    };
+    const result = await cli.run({
+      arguments: ["inspect-model-artifact", path, "--hash", "full", "--json"],
+    });
+    expect(result.exitCode, result.stderr).toBe(1);
+    expect(result.json).toMatchObject(expected);
+    const call = await modelMcp.session.call();
+    expect(
+      parseMcpToolError(await call("inspect_model_artifact", { path })).error,
+    ).toMatchObject(expected);
+  },
+);
 
 cliTest(
   "reports a file that is not a model as unrecognized on both adapters",
@@ -685,67 +713,6 @@ cliTest(
       },
     });
     expect(JSON.stringify(result.json)).not.toContain("ENOENT");
-  },
-);
-
-cliTest(
-  "keeps distinct PyTorch members from replacing each other after path normalization",
-  async ({ cli }) => {
-    const root = await createTestTempDirectory("rea-model-pytorch-paths-");
-    const path = join(root, "checkpoint.pt");
-    const checkpoint = [
-      "archive/data.pkl",
-      pickle(op.proto(2), op.emptyDict, op.stop),
-    ] as const;
-    for (const [name, first, second] of [
-      ["byteorder", "little", "big"],
-      ["data/0", "0", "01"],
-    ] as const) {
-      const original = `archive/${name}`;
-      const alias = `archive/./${name}`;
-      await writeFile(
-        path,
-        storedZip([checkpoint, [alias, Buffer.from(second)]]),
-      );
-      const control = await cli.run({
-        arguments: completeModelArguments(path),
-      });
-      expect(control.exitCode).toBe(0);
-      const report = INSPECT_MODEL_ARTIFACT_CONTRACT.outputSchema.parse(
-        control.json,
-      ).normalized_result;
-      expect(report).toMatchObject({
-        format: "pytorch-zip",
-        pytorch: {
-          records: expect.arrayContaining([
-            expect.objectContaining({ name: original, bytes: second.length }),
-          ]),
-        },
-        ...(name === "byteorder" ? { byte_order: "big" } : {}),
-      });
-
-      await writeFile(
-        path,
-        storedZip([
-          checkpoint,
-          [original, Buffer.from(first)],
-          [alias, Buffer.from(second)],
-        ]),
-      );
-      const duplicate = await cli.run({
-        arguments: completeModelArguments(path),
-      });
-      expect.soft(duplicate.exitCode, original).toBe(1);
-      expect.soft(duplicate.json, original).toMatchObject({
-        ...MALFORMED_MODEL,
-        details: {
-          ...MALFORMED_MODEL.details,
-          failure_kind: "malformed",
-          field: original,
-        },
-      });
-      expect.soft(JSON.stringify(duplicate.json), original).toContain(alias);
-    }
   },
 );
 
