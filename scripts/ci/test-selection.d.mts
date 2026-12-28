@@ -1,4 +1,5 @@
 export const SELECTION_CAP: number;
+export function isTestHelperModule(path: string): boolean;
 export type TestSelectionPlan =
   | {
       readonly version: 3;
@@ -36,6 +37,7 @@ export function planTestSelection(request: {
   readonly event: string;
   readonly tier: string;
   readonly code: boolean;
+  readonly packageChecks: boolean;
   readonly snapshot: TestSelectionSnapshot;
 }): TestSelectionPlan;
 export function parseTestSelection(value: unknown): TestSelectionPlan;

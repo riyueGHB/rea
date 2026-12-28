@@ -98,7 +98,11 @@ Linux or WSL, before attributing them to a change. See `CONTRIBUTING.md` →
 Windows source checkouts.
 
 The CI documentation lane runs `docs:check` and `verify:docs:routes` when the
-change classifier selects documentation or its producing inputs. Follow the
+change classifier selects documentation or its producing inputs. Its sparse
+checkout skips most tests, website media and translation catalogs. If a new
+numeric limit witness or README check needs an excluded file, update
+the `docs` checkout in `.github/workflows/ci.yml` and its fixture in
+`tests/boundary/filesystem/ciRequiredLanes.test.ts` together. Follow the
 [documentation authoring checks](documentation.md#generated-ownership-and-checks)
 and verify external URLs and GitHub-rendered headings separately when editing
 them.
@@ -432,7 +436,9 @@ environment with `pip install --require-hashes -r` and set
 as not verified rather than passed; `REA_REQUIRE_SCHEMA_ENGINES=1` turns it
 into a failure. CI's build job sets it after uploading the build, using the
 runner's Go and a virtual environment cached by the requirements file's
-digest, so every code change runs every engine. The pre-push hook runs the
+digest. Fast PRs skip these engines for test files excluded from the build
+and for [selected tests and helpers](../testing-lanes.md#native-platform-baseline-in-ci).
+The pre-push hook runs the
 check, after a cached build, when the branch changes non-test files under
 `src/`, and refuses the push while the regenerated summaries are uncommitted.
 `--package-root=DIR` lists
@@ -560,9 +566,11 @@ suite. Fast CI runs it from the selected Python job after installing dependencie
 and preparing the compiled runtime; full qualification runs it from the deep
 static job. These producer tests do not establish real LLDB engine coverage.
 
-Vitest's persistent compile cache remains disabled. In complete fast CI runs,
-`cliTest` and the local stdio MCP fixtures reuse the Actions job's temporary
-Node compile cache across workers. The job owns cleanup. Outside Actions, without
+Vitest's persistent compile cache remains disabled. In complete fast CI runs
+and portable selections split across multiple shards, `cliTest` and the local
+stdio MCP fixtures reuse a temporary Node compile cache across workers in
+the same job. Single-shard selections keep their private fixture defaults.
+The job owns cleanup of its shared cache. Outside Actions, without
 an absolute cache path, or when the worker requests coverage or disables caching,
 standalone MCP fixtures omit the default cache. In those cases, `cliTest` uses
 a private cache and removes it after test-scoped processes finish.
@@ -1361,6 +1369,12 @@ feedback and full qualification, including exact-revision release qualification,
 require coverage and both preflights. A failed, canceled, skipped or missing
 selected quality job still fails the required gate.
 
+The preflights and daily sweep use the same sparse checkout. When adding a
+test to either Vitest configuration or the TypeScript checker project, check
+that both workflows include its path. The checkout test in
+`tests/boundary/filesystem/ciChangeScope.test.ts` checks the configured files
+against the Git patterns.
+
 The separate **Mutation sweep** workflow runs both complete configurations daily
 and on manual dispatch. Each isolated job has a 90-minute budget and passes
 `--concurrency 4` for its 4-vCPU runner; Stryker divides concurrency between
@@ -1382,12 +1396,39 @@ attempt. A successful sweep requires both jobs and their nonempty reports;
 partial diagnostics and preflights do not establish complete mutation outcomes
 or qualify the release revision for mutation coverage.
 
+Static checks skip published images, videos and translation catalogs. They
+keep the release contribution JSON for formatting. Before checking comments,
+Git summarizes the staged changes against each baseline. This fetches missing
+versions together, including changed media, so the checker can read the old
+source without a separate request per file.
+
+The build and deep static jobs also skip release contribution records. They
+keep every test for platform detection, Knip and test discovery. Package
+verification keeps every tracked file for the repository skill snapshot.
+
 When fast CI runs the complete portable suite, the source-only projects start
-after classification, independently of build and static checks. Ten shards run
-the built-dependent tests after the build. Full qualification keeps twelve
-complete Vitest shards with coverage. Neither tier retries tests. Canonical
-project ownership lives in `scripts/lib/test-projects.mjs`, shared by Vitest,
-CI group execution, and development-test preparation. A test importing compiled
+after classification, independently of build and static checks. The source
+job skips acceptance, boundary and process-global test files except those
+listed in the provider capability and lifecycle checks. Ten shards run the
+built-dependent tests after the build. The Linux x64 shard checks out and runs
+the tests listed in `LINUX_X64_BUILT_TEST_FILES`. The ARM64 shards split the
+remaining built tests.
+
+For a fast PR selection, each shard checks out the selected tests before
+Vitest divides the work. Some tests inspect other suites. The provider
+capability and lifecycle checks each keep the tests they cite. The change
+scope test needs the reverse tools, packet capture and Rizin tests. The
+curated Windows check needs the package lane and focused package tests.
+Only selections that run these checks need those extra files.
+
+If a selected file is a symlink or its name could change a sparse pattern,
+the test and report jobs both fall back to their wider checkouts. Full
+qualification keeps twelve complete Vitest shards with coverage. Neither
+tier retries tests.
+
+Canonical project ownership lives in
+`scripts/lib/test-projects.mjs`, shared by Vitest, CI group execution, and
+development-test preparation. A test importing compiled
 verifier code belongs to the built group even if its directory is conformance.
 Source and built blobs have separate labels to prevent merge collisions.
 Fast built-dependent shards log completed module counts and up to five of the
@@ -1402,8 +1443,27 @@ entry means no end was recorded, and does not establish why the run stopped.
 This diagnostic never feeds timing history. Hard cancellation can prevent
 upload, so use the live log if the artifact is missing.
 
-Each test job emits a blob report; the merge job produces JUnit and JSON diagnostics, a module timing
-report, plus aggregate coverage during full qualification. It retains available
+Each test job emits a blob report. A successful single ARM64 shard can merge its
+own selected tests when no shadow comparison is needed, even if Windows checks
+also run. It publishes the results only when the inventory has no files awaiting
+Windows verification. The required **Portable tests** job checks the shard result
+and upload confirmation. It merges the blobs itself for pending Windows files,
+missing or failed results, and multi-shard plans. Both paths produce JUnit, JSON
+and module timing reports.
+
+Apple format checks and Windows portable checks keep the build inputs and
+fixtures and skip test modules. The installed Windows package also needs the
+filesystem and process tests for Node 22. A selected macOS run uses the same
+checkout rules as its Linux shard. Apple test discovery, Windows capability
+checks and Windows typechecking keep the full test inventory.
+
+When the Windows capability job runs the curated suite, it adds any affected
+files from a single selected shard to that same run. The separate affected
+step still runs for full inventories and whenever the curated result cannot
+confirm that all selected files passed. The required gate checks the uploaded
+report for any files awaiting Windows verification.
+
+Full qualification also produces aggregate coverage. CI retains available
 reports even when a shard fails, uploads available diagnostics, and writes the
 slowest files to the workflow summary. When a merged run fails, the summary
 and job log also list up to 20 reported failed test files and the count of
@@ -1541,11 +1601,21 @@ the cross-run Turbo cache. Windows package and capability jobs download the
 same portable build as POSIX jobs. Only the Windows capabilities job keeps a
 separate cache for the official compiler's typecheck in
 `.turbo/windows-typecheck/`. `windows-native-build` caches
-cross-compiled MinGW outputs keyed by source/fixture hashes, runner
-`ImageOS`/`ImageVersion`, and UTC date (bounding lifetime to 24 hours so
-upstream toolchain updates refresh daily) while running
-`npm run verify:windows-native:artifact` unconditionally on every cache hit. The
-key parser retains the validated `test:prepare` task identities in
+cross-compiled MinGW outputs keyed by source and fixture inputs, package
+metadata, runner `ImageOS`/`ImageVersion`, and a 24-hour window starting
+at 23:23 UTC. The scheduled sweep can warm the cache before midnight while
+keeping the daily toolchain refresh. A delayed or skipped sweep can leave the
+cache cold until the next trusted build.
+
+With the standard direct build and verification commands, edits to unrelated
+npm scripts reuse the same key. Changing either command or adding a build
+lifecycle hook puts the entire scripts table back in the key. The job always runs
+`node --run verify:windows-native:artifact` and checks both fixtures on every
+cache hit. On a miss, only pull requests with selected tests and no Windows
+curated job skip the two fixture builds. Trusted cache writers build and verify
+the complete set before saving it.
+
+The key parser retains the validated `test:prepare` task identities in
 `.cache/ci-build-plan.json`; staging reads this plan without starting another
 Turbo run that could evict cache entries. The producer stages matching archives,
 metadata, and available manifests into `.cache/ci-build-cache/`.
@@ -1603,6 +1673,26 @@ effect reaches further than its imports show, such as runtime registration, gene
 subprocesses or bridges. Adding the label starts full qualification at once,
 and later pushes stay on the full tier while the label remains.
 
+Fast PR classification and CodeQL language selection start with 32 generations
+of Git history. Each job checks that the base and head have a single merge
+base and that neither side reaches a history boundary outside its ancestry.
+If either check fails, the job fetches the full history before comparing paths.
+The fallback keeps the same revision and sparse checkout.
+
+The classifier checks out its scripts, both provider case lists and, on fast
+PRs, the package files for the comment parser. For test sources, the hosted job
+uses Git 2.55 or newer to fetch each batch directly into the object store.
+It reads the merge first so an unchanged test is available when the planner
+also checks the PR head for platform gates. On older Git, fast PRs check out
+the whole working tree up front and use normal reads. Local planning still
+works with a regular checkout.
+
+Fast sweeps and pushes that compare against a successful scheduled run need
+the entire commit history to find a verified ancestor. The classifier fetches
+the current tree during checkout and the selected ancestor's tree when it
+compares paths. The job needs read access to the repository until the diff
+is complete.
+
 `scripts/ci/test-selection.mjs` owns the selection. It reads the checked-out
 revision and selects:
 
@@ -1626,6 +1716,40 @@ revision and selects:
   checked only by full qualification, so add `ci:full` when a removal may lower
   them.
 
+Fast PRs that change only the path table in `scripts/ci/scopes.mjs`, with
+optional test files and `CHANGELOG.md`, run the routing, selection and
+required-job tests alongside affected tests. The planner still applies the
+path rules to all jobs. A missing input or test owner, a change to job
+requirements in `scripts/ci/lanes.mjs`, or any other accompanying edit
+keeps the full portable suite.
+
+When a [test-only PR](../testing-lanes.md#native-platform-baseline-in-ci)
+includes helpers and only affected tests trigger macOS verification, fast CI
+keeps both native test phases and skips the Apple format verifiers. Direct
+Apple inputs still run the format checks.
+
+When tests alone trigger macOS verification for a Ghidra change, fast PRs
+with a selected portable suite run both native test phases and skip the
+Apple format verifiers. This applies to Ghidra TypeScript sources and Java
+bridge files, optionally alongside tests, the changelog, the installation
+guide or Ghidra provider guides. A direct Apple input, a deletion, any other
+edit or a full portable run keeps both Apple jobs when macOS is required.
+
+For the verifier and website workflows listed in `VERIFIER_WORKFLOW_OWNERS`,
+fast PRs that run portable tests select the shared workflow checks and the
+tests for each changed workflow. The same PR may change test files,
+`CHANGELOG.md` and the `workflowGit.ts` and `workflowSteps.ts` test helpers.
+Tests that name the changelog still run when it changes. A missing input or
+any other kind of edit keeps the full suite. Website and verifier jobs still
+use their own path and platform rules.
+
+For edits to the Nix checks and VM fixtures listed in `NIX_CHECK_INPUTS`,
+fast PRs run the archive, registration, toolchain and Nix workflow tests
+alongside affected tests. The Nix workflow still checks both Linux
+architectures. Only test files, `CHANGELOG.md` and the installation guide
+may accompany these edits. Package definitions, modules, toolchain inputs,
+unknown paths and missing checks keep the full portable suite.
+
 Verifier scripts (`scripts/verify-*.mjs`, `scripts/verify/**/*.mjs`) and shared
 script libraries (`scripts/lib/*`, when no untraced consumer imports or names
 them) are traced like source modules. Changed Markdown, non-code `docs/` assets,
@@ -1640,9 +1764,51 @@ selector cannot reach by imports or file names. These include non-module CLI
 parity fixtures and the managed pointer rows integration test. Selection falls
 back to the complete suite if a declared owner is missing.
 
-The read-only PR CI health reporter and its type declaration use their declared
-tests on fast pull requests. A change that also touches a shared CI input
-runs the full suite.
+Fast pull requests use declared tests for the read-only PR CI health reporter,
+its type declaration, and the full qualification coverage encoder, range
+helpers, merge provider and file reporter. The coverage tests merge real
+Vitest shards and check the output and thresholds. Fast runs use
+`test-blob-reporter.mjs` directly. The coverage reporter extends it for full
+runs. Changes to the shared test blob or JUnit reporters still run the
+complete fast suite. Use `ci:full` to collect and merge coverage across the
+whole repository.
+
+Fast PRs can also focus on one of these groups along with tests and
+`CHANGELOG.md`:
+
+- The module test table (`scripts/ci/test-owners.mjs`) maps source and
+  helper paths to tests that exercise them. Editing the table runs every
+  test it names, together with the routing and selection checks.
+- The import and fixture scanner (`scripts/ci/test-references.mjs`) runs
+  routing, selection and Nix workflow checks.
+- The change planner (`scripts/ci/change-plan.mjs` and its declaration) runs
+  routing, selection and required-job tests. Changes to the entry point
+  (`plan.mjs`) or the selector (`test-selection.mjs`) still run the complete
+  fast suite.
+- The portable test report and history lookup cover report generation,
+  timing history and shard sequencing.
+- The static check reporter and duplicate report path helper cover diagnostics,
+  task caching, typed lint and failure reports.
+- The scheduled timing workflow, batch collector, failure reporter and its
+  declaration cover both ends of the batch manifest, job parsing and routing.
+- The shared job parser (`scripts/ci/job-timings.mjs`) runs both the
+  portable report and scheduled timing tests because test history and
+  failure reports read the same job pages.
+- The cache retention workflow and script cover retention and cache policy.
+- The Darwin gate candidate and detection scripts cover test discovery,
+  reporting and selection. The native macOS tests and formats jobs still
+  run, and Windows confirmation still applies.
+
+Each group includes the shared workflow checks. Crossing groups or losing
+an input or test owner restores the complete fast suite.
+
+On fast PRs, the path and module test tables, portable test selector,
+import and fixture scanner, Darwin gate scripts and cache retention script
+can change without triggering the Linux installed-package check. They can
+accompany the cache retention workflow, tests excluded from the build,
+`CHANGELOG.md` and this guide. Other edits or missing changed inputs keep
+the runtime baseline. Package tests and platform rules still apply,
+including the Windows native build when a Windows test needs it.
 
 The PR falls back to the complete fast suite when it cannot decide:
 
@@ -1653,14 +1819,18 @@ The PR falls back to the complete fast suite when it cannot decide:
   tests pin the code, category and retry class a refusal reports without
   importing it;
 - any other changed input is not traced, such as workflows, package metadata,
-  build and test-runner scripts, untraced `scripts/lib/` consumers, or unmapped
-  fixtures and data;
+  build and test-runner scripts, untraced `scripts/lib/` consumers, unmapped
+  fixtures and data, or a `.ts` helper under `tests/support/` with no test
+  consumer or declared test owner;
 - no test is selected;
 - more than 400 test files are selected;
 - a selected file has no single owning test project.
 
-A selection runs as one `Test shard (k/n)` job per group of up to 50 files, at
-most eight jobs, using exact file identity (`scripts/ci/test-group.mjs selected`).
+CI schedules one `Test shard (k/n)` job per 50 selected files, rounded up.
+PRs that also run package checks use one job per 100 files to reduce repeated
+setup while the Windows capability suite runs. Timing history balances files
+across those jobs. Each job uses exact file identity
+(`scripts/ci/test-group.mjs selected`).
 The separate `Source tests` job does not run, because the groups include the
 selected source tests. The `Classify changes` summary gives the mode and its
 reason.

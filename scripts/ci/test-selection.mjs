@@ -5,15 +5,31 @@ import {
   projectForTest,
 } from "../lib/test-projects.mjs";
 import {
-  callOpenAfterTypeArguments,
-  quotedSourceText,
-  tokenize,
-} from "../verify/source-tokens.mjs";
-import { PR_CI_HEALTH_INPUTS, SHARED_BOUNDARY } from "./scopes.mjs";
+  FULL_COVERAGE_REPORT_INPUTS,
+  JOB_TIMINGS,
+  PR_CI_HEALTH_INPUTS,
+  SHARED_BOUNDARY,
+  STATIC_REPORT_INPUTS,
+  TEST_REPORT_INPUTS,
+  TIMING_BATCH_REPORT_INPUTS,
+} from "./lanes.mjs";
+import {
+  CACHE_RETENTION_SCRIPT,
+  CACHE_RETENTION_WORKFLOW,
+  CI_CHANGE_SCOPE_TEST,
+  CURATED_WINDOWS_TEST,
+  LANE_PATHS,
+  PLATFORM_GATE_INPUTS,
+  TEST_OWNERS,
+  TEST_REFERENCES,
+} from "./scopes.mjs";
+import { MODULE_TEST_OWNERS } from "./test-owners.mjs";
+import { isFixturePath, mayImport, referencesOf } from "./test-references.mjs";
 
 export const SELECTION_CAP = 400;
 const SHADOW_CAP = 600;
 const FILES_PER_SHARD = 50;
+const FILES_PER_PACKAGE_SHARD = 100;
 const MAX_SHARDS = 8;
 
 const OWNERS = [
@@ -185,17 +201,159 @@ const isCheckerInput = (path) =>
   path === "scripts/verify/untyped-budget-refusal-baseline.json" ||
   /^scripts\/verify\/advertised-schemas\/tools\/[^/]+\.json$/u.test(path);
 const PR_CI_HEALTH_TESTS = [
-  "tests/boundary/filesystem/ciChangeScope.test.ts",
+  CI_CHANGE_SCOPE_TEST,
   "tests/boundary/filesystem/ciFeedback.test.ts",
   "tests/boundary/filesystem/ciPrHealth.test.ts",
   "tests/boundary/filesystem/ciPrHealthHeadLookup.test.ts",
 ];
+const NIX_CHECK_INPUTS = new Set([
+  "nix/check-addon.nix",
+  "nix/check-development.nix",
+  "nix/check-module.nix",
+  "nix/check-npm-sources.mjs",
+  "nix/check-profile.nix",
+  "nix/installed-mcp.mjs",
+  "nix/installed.nix",
+  "nix/next-profile.nix",
+  "nix/terminal.mjs",
+  "nix/test-home-manager-vm.nix",
+  "nix/test-home-manager.nix",
+  "nix/test-vm.nix",
+]);
+const NIX_CHECK_TESTS = [
+  "tests/boundary/filesystem/ciBuildArchives.test.ts",
+  "tests/boundary/filesystem/nixRegistration.test.ts",
+  "tests/boundary/filesystem/nixToolchain.test.ts",
+  "tests/boundary/filesystem/nixWorkflow.test.ts",
+];
+const PORTABLE_REPORT_TESTS = [
+  "tests/boundary/filesystem/ciSummaryText.test.ts",
+  "tests/boundary/filesystem/ciTestHistory.test.ts",
+  "tests/boundary/filesystem/ciTestReports.test.ts",
+  "tests/boundary/filesystem/ciTestReportSourceContainment.test.ts",
+  "tests/boundary/filesystem/ciTestSequencer.test.ts",
+];
+const TIMING_REPORT_TESTS = [
+  "tests/boundary/filesystem/ciFailureReport.test.ts",
+  "tests/boundary/filesystem/ciFailureReportBudget.test.ts",
+  "tests/boundary/filesystem/ciFeedback.test.ts",
+  "tests/boundary/filesystem/ciJobTimingsBatch.test.ts",
+];
+const SHARED_WORKFLOW_TESTS = [
+  "tests/boundary/filesystem/ciCachePolicy.test.ts",
+  CI_CHANGE_SCOPE_TEST,
+  "tests/boundary/filesystem/ciJobTimings.test.ts",
+  "tests/boundary/filesystem/ciRequiredLanes.test.ts",
+  "tests/boundary/filesystem/workflowActionPinning.test.ts",
+];
+const ROUTING_TESTS = [
+  "tests/boundary/filesystem/ciChangePlanLifecycleScripts.test.ts",
+  CI_CHANGE_SCOPE_TEST,
+  "tests/boundary/filesystem/ciFeedback.test.ts",
+  "tests/boundary/filesystem/ciPrEvents.test.ts",
+  "tests/boundary/filesystem/ciQualification.test.ts",
+  "tests/boundary/filesystem/ciRequiredLanes.test.ts",
+  "tests/boundary/filesystem/ciTestReports.test.ts",
+  "tests/evaluation/ciTestSelection.test.ts",
+  CURATED_WINDOWS_TEST,
+];
+const CI_TEST_GROUPS = [
+  {
+    kind: "module owners",
+    inputs: [TEST_OWNERS],
+    tests: [
+      ...SHARED_WORKFLOW_TESTS,
+      ...ROUTING_TESTS,
+      ...Object.values(MODULE_TEST_OWNERS).flat(),
+    ],
+  },
+  {
+    kind: "test references",
+    inputs: [TEST_REFERENCES],
+    tests: [
+      ...SHARED_WORKFLOW_TESTS,
+      ...ROUTING_TESTS,
+      "tests/boundary/filesystem/nixWorkflow.test.ts",
+    ],
+  },
+  {
+    kind: "change planner",
+    inputs: ["scripts/ci/change-plan.mjs", "scripts/ci/change-plan.d.mts"],
+    tests: [...SHARED_WORKFLOW_TESTS, ...ROUTING_TESTS],
+  },
+  {
+    kind: "portable report",
+    inputs: TEST_REPORT_INPUTS,
+    tests: [...SHARED_WORKFLOW_TESTS, ...PORTABLE_REPORT_TESTS],
+  },
+  {
+    kind: "static report",
+    inputs: STATIC_REPORT_INPUTS,
+    tests: [
+      ...SHARED_WORKFLOW_TESTS,
+      "tests/boundary/filesystem/ciFailureReport.test.ts",
+      "tests/boundary/filesystem/ciFeedback.test.ts",
+      "tests/boundary/filesystem/ciStaticArtifacts.test.ts",
+      "tests/boundary/filesystem/staticCheckReports.test.ts",
+      "tests/boundary/filesystem/staticTaskCache.test.ts",
+      "tests/boundary/filesystem/typedLintRules.test.ts",
+    ],
+  },
+  {
+    kind: "timing report",
+    inputs: [".github/workflows/ci-timings.yml", ...TIMING_BATCH_REPORT_INPUTS],
+    tests: [...SHARED_WORKFLOW_TESTS, ...TIMING_REPORT_TESTS],
+  },
+  {
+    kind: "cache retention",
+    inputs: [CACHE_RETENTION_WORKFLOW, CACHE_RETENTION_SCRIPT],
+    tests: [
+      ...SHARED_WORKFLOW_TESTS,
+      "tests/boundary/filesystem/ciCacheRetention.test.ts",
+    ],
+  },
+  {
+    kind: "platform gate",
+    inputs: PLATFORM_GATE_INPUTS,
+    tests: [
+      ...SHARED_WORKFLOW_TESTS,
+      "tests/boundary/cli/developmentTests.test.ts",
+      "tests/boundary/filesystem/ciDarwinGatedTests.test.ts",
+      "tests/boundary/filesystem/ciTestProjects.test.ts",
+      "tests/boundary/filesystem/ciTestReports.test.ts",
+      "tests/evaluation/ciTestSelection.test.ts",
+      CURATED_WINDOWS_TEST,
+    ],
+  },
+  {
+    kind: "job timings",
+    inputs: [JOB_TIMINGS],
+    tests: [
+      ...SHARED_WORKFLOW_TESTS,
+      ...PORTABLE_REPORT_TESTS,
+      ...TIMING_REPORT_TESTS,
+    ],
+  },
+];
+const ciTestGroupFor = (path) =>
+  CI_TEST_GROUPS.find(({ inputs }) => inputs.includes(path));
 const EXPLICIT_TEST_OWNERS = [
+  ...ROUTING_TESTS.map((test) => [LANE_PATHS, test]),
+  ...FULL_COVERAGE_REPORT_INPUTS.flatMap((path) =>
+    [
+      CI_CHANGE_SCOPE_TEST,
+      "tests/boundary/filesystem/ciCoverageReports.test.ts",
+      "tests/boundary/filesystem/ciFeedback.test.ts",
+      "tests/boundary/filesystem/ciRequiredLanes.test.ts",
+      "tests/boundary/filesystem/ciTestReports.test.ts",
+      "tests/boundary/filesystem/knipBuild.test.ts",
+    ].map((test) => [path, test]),
+  ),
   ...PR_CI_HEALTH_INPUTS.flatMap((path) =>
     PR_CI_HEALTH_TESTS.map((test) => [path, test]),
   ),
   ...[
-    "tests/boundary/filesystem/ciChangeScope.test.ts",
+    CI_CHANGE_SCOPE_TEST,
     "tests/boundary/filesystem/ciPrEvents.test.ts",
     "tests/boundary/filesystem/ciRequiredLanes.test.ts",
     "tests/boundary/filesystem/workflowActionPinning.test.ts",
@@ -212,87 +370,61 @@ const EXPLICIT_TEST_OWNERS = [
     "tests/boundary/cli/cliContractSchemaParity.uncomparable.json",
     "tests/boundary/cli/cliContractSchemaParity.test.ts",
   ],
-  [
-    "src/application/binaryDiagnostics/ElfDebugLinkService.ts",
-    "tests/acceptance/elfDebugLinkCli.test.ts",
-  ],
-  [
-    "tests/support/targetFailure/readers/*.ts",
-    "tests/acceptance/targetFailureConformance.test.ts",
-  ],
-  [
-    "src/artifacts/KubernetesAuditLogArtifactReader.ts",
-    "tests/acceptance/kubernetesAuditLogCli.test.ts",
-  ],
-  [
-    "src/domain/firmware/devicetreeParser.ts",
-    "tests/acceptance/devicetreeCli.test.ts",
-  ],
-  [
-    "src/native/debugMap/DelphiMapParser.ts",
-    "tests/acceptance/delphiMapCliMcp.test.ts",
-  ],
-  [
-    "src/application/wasm/WasmInterfaceComparisonService.ts",
-    "tests/acceptance/wasmInterfaceComparison.test.ts",
-  ],
-  [
-    "src/domain/managed/managedMemberPointers.ts",
-    "src/dotnet/ManagedMemberPointers.test.ts",
-  ],
-  ...[
-    "tests/acceptance/arArchiveExtraction.test.ts",
-    "tests/boundary/filesystem/arArchiveExtraction.test.ts",
-  ].map((owner) => ["src/artifacts/ArArtifactReader.ts", owner]),
-  ...[
-    "tests/acceptance/vsixPackageCli.test.ts",
-    "tests/boundary/mcp/vsixPackageMcp.test.ts",
-  ].map((owner) => ["src/vsix/VsixPackageParser.ts", owner]),
-  ...[
-    "tests/acceptance/tarArchiveCli.test.ts",
-    "tests/boundary/mcp/tarArchiveMcp.test.ts",
-  ].map((owner) => ["src/artifacts/tar/TarArtifactReader.ts", owner]),
-  [
-    "src/domain/zipPackageFormat.ts",
-    "tests/boundary/filesystem/artifactZipIntegrity.test.ts",
-  ],
-  [
-    "src/domain/zipPackageFormat.ts",
-    "tests/boundary/filesystem/zipDetection.test.ts",
-  ],
-  [
-    "src/resources/ZipArtifactReader.ts",
-    "tests/boundary/filesystem/artifactZipIntegrity.test.ts",
-  ],
-  ...[
-    "src/artifacts/Zip64TailCompatibility.test.ts",
-    "src/artifacts/ZipArtifactReader.test.ts",
-    "src/artifacts/ZipMemberRegion.test.ts",
-    "tests/acceptance/artifactZipLeadingBytes.test.ts",
-    "tests/acceptance/artifactZipOptionalZip64.test.ts",
-    "tests/boundary/filesystem/artifactZipIntegrity.test.ts",
-    "tests/boundary/filesystem/zip64LeadingBytes.test.ts",
-    "tests/boundary/filesystem/zipArchiveContents.test.ts",
-    "tests/boundary/providers/desktopEmptyZip.test.ts",
-    "tests/boundary/providers/desktopZipComments.test.ts",
-    "tests/boundary/providers/desktopZipPython.test.ts",
-  ].map((owner) => ["src/resources/Zip64TailReader.ts", owner]),
-  [
-    "src/domain/il2cpp/il2cppMetadata.ts",
-    "tests/boundary/cli/artifactInputLimits.test.ts",
-  ],
-  [
-    "src/il2cpp/Il2cppMetadataProvider.ts",
-    "tests/boundary/cli/artifactInputLimits.test.ts",
-  ],
-  [
-    "src/resources/AsarHeader.ts",
-    "tests/boundary/filesystem/zipDetection.test.ts",
-  ],
+  ...Object.entries(MODULE_TEST_OWNERS).flatMap(([pattern, tests]) =>
+    tests.map((test) => [pattern, test]),
+  ),
 ];
+const PROVIDER_CHECKOUT_TEST =
+  "tests/boundary/filesystem/ciProviderCheckouts.test.ts";
+const WEBSITE_WORKFLOW_TEST =
+  "tests/boundary/filesystem/releaseWorkflow.test.ts";
+const VERIFIER_WORKFLOW_OWNERS = new Map(
+  Object.entries({
+    "ghidra-bridge-sources": [
+      PROVIDER_CHECKOUT_TEST,
+      "tests/boundary/filesystem/ghidraBridgeSources.test.ts",
+    ],
+    "real-agentenv": [PROVIDER_CHECKOUT_TEST],
+    "real-android-metadata": [],
+    "real-apk-signature": [PROVIDER_CHECKOUT_TEST],
+    "real-binary-layout": [PROVIDER_CHECKOUT_TEST],
+    "real-browser": [PROVIDER_CHECKOUT_TEST],
+    "real-client-registration": [
+      "tests/boundary/filesystem/ciBuildArchives.test.ts",
+    ],
+    "real-evm-interface": [],
+    "real-go-binary": [PROVIDER_CHECKOUT_TEST],
+    "real-javascript-recovery": [PROVIDER_CHECKOUT_TEST],
+    "real-jvm-archives": [
+      "tests/boundary/filesystem/realJvmArchivesWorkflow.test.ts",
+    ],
+    "real-jvm-class-identity": [],
+    "real-jvm-source": [],
+    "real-packet-capture": ["tests/evaluation/providerRequiredCases.test.ts"],
+    "real-recorded-crash": [PROVIDER_CHECKOUT_TEST],
+    "real-rizin": [],
+    "real-signal-recording": ["tests/evaluation/providerRequiredCases.test.ts"],
+    "real-web-network-captures": [
+      PROVIDER_CHECKOUT_TEST,
+      "tests/boundary/filesystem/nativeProfileDownload.test.ts",
+    ],
+    "real-web-runtime": [PROVIDER_CHECKOUT_TEST],
+    "real-web-source-map": [PROVIDER_CHECKOUT_TEST],
+    "sqlite-runtime": [],
+    "website-check": [WEBSITE_WORKFLOW_TEST],
+    "website-contributors": [WEBSITE_WORKFLOW_TEST],
+    "website-pages": [WEBSITE_WORKFLOW_TEST],
+  }).map(([name, owners]) => [
+    `.github/workflows/${name}.yml`,
+    [...SHARED_WORKFLOW_TESTS, ...owners],
+  ]),
+);
 const TEST_INVENTORY_OWNER = "tests/boundary/filesystem/ciTestProjects.test.ts";
 const explicitTestOwners = (path) => [
   ...new Set([
+    ...(NIX_CHECK_INPUTS.has(path) ? NIX_CHECK_TESTS : []),
+    ...(VERIFIER_WORKFLOW_OWNERS.get(path) ?? []),
+    ...(ciTestGroupFor(path)?.tests ?? []),
     ...EXPLICIT_TEST_OWNERS.filter(([pattern]) =>
       matchesGlob(path, pattern),
     ).map(([, owner]) => owner),
@@ -340,18 +472,24 @@ const isProse = (path) =>
     !DOCS_CODE.test(path) &&
     !path.endsWith("/package.json")) ||
   path.startsWith("licenses/");
-const isTraceableFixture = (path) =>
-  path.startsWith("tests/fixtures/") &&
+const requiresTestConsumer = (path) =>
+  (isFixturePath(path) ||
+    (path.startsWith("tests/support/") && path.endsWith(".ts"))) &&
   !isTest(path) &&
   !isProse(path) &&
   !isCheckerInput(path) &&
   explicitTestOwners(path).length === 0;
+export const isTestHelperModule = (path) =>
+  path.endsWith(".ts") && requiresTestConsumer(path);
 const isNonModuleFixture = (path) =>
-  isTraceableFixture(path) && !isModule(path);
+  requiresTestConsumer(path) && !isModule(path);
 const ERROR_CLASSIFICATION = /^src\/domain\/analysisError/u;
 const untracedInput = (path) =>
   !isTest(path) &&
   SHARED_BOUNDARY.test(path) &&
+  path !== LANE_PATHS &&
+  !FULL_COVERAGE_REPORT_INPUTS.includes(path) &&
+  !ciTestGroupFor(path) &&
   !PR_CI_HEALTH_INPUTS.includes(path)
     ? `Shared boundary: ${path}`
     : !isTest(path) && ERROR_CLASSIFICATION.test(path)
@@ -364,190 +502,73 @@ const untracedInput = (path) =>
         ? `Input is not traced to tests: ${path}`
         : undefined;
 
-const literalPath = (source, token) => {
-  if (source[token.start] !== "`") return quotedSourceText(source, token);
-  const end = source.indexOf("`", token.start + 1);
-  if (end < 0) return undefined;
-  const path = source.slice(token.start + 1, end);
-  return path.includes("\\") ? undefined : path;
-};
-
-const endsArgument = (tokens, index, allowAdditionalArguments = true) => {
-  const next = tokens[index + 1]?.text;
-  return (
-    next === ")" ||
-    (next === "," &&
-      (allowAdditionalArguments || tokens[index + 2]?.text === ")"))
-  );
-};
-
-const isUrlConstructorArgument = (tokens, index) =>
-  tokens[index - 3]?.text === "new" &&
-  tokens[index - 2]?.text === "URL" &&
-  tokens[index - 1]?.text === "(";
-
-const hasModuleUrlBase = (tokens, comma) =>
-  [",", "import", ".", "meta", ".", "url"].every(
-    (text, offset) => tokens[comma + offset]?.text === text,
-  ) && endsArgument(tokens, comma + 5, false);
-
-const relativeUrlPath = (path) =>
-  /^[a-z][a-z0-9+.-]*:|^[/\\?#]/iu.test(path)
-    ? ""
-    : /^\.{1,2}\//u.test(path)
-      ? path
-      : `./${path}`;
-
-const moduleUrlPath = (specifier) => {
-  const suffix = specifier.search(/[?#]/u);
-  const path = suffix < 0 ? specifier : specifier.slice(0, suffix);
-  if (!path.includes("%")) return path;
-  if (!/^\.{1,2}\//u.test(path) || /%(?:2f|5c)/iu.test(path)) return "";
-  try {
-    return decodeURIComponent(path);
-  } catch {
-    return "";
-  }
-};
-
-const moduleSpecifiers = function* (source, tokens, literals, commonJs) {
-  for (const [index, path] of literals) {
-    const previous = tokens[index - 1]?.text;
-    const callee = tokens[index - 2]?.text;
-    const resolvesPath =
-      callee === "resolve" &&
-      tokens[index - 3]?.text === "." &&
-      ((commonJs &&
-        tokens[index - 4]?.text === "require" &&
-        ![".", "?."].includes(tokens[index - 5]?.text)) ||
-        (tokens[index - 4]?.text === "meta" &&
-          tokens[index - 5]?.text === "." &&
-          tokens[index - 6]?.text === "import" &&
-          ![".", "?."].includes(tokens[index - 7]?.text)));
-    const call =
-      previous === "(" &&
-      (resolvesPath ||
-        callee === "import" ||
-        (commonJs &&
-          callee === "require" &&
-          ![".", "?."].includes(tokens[index - 3]?.text)) ||
-        isUrlConstructorArgument(tokens, index));
-    if (call) {
-      if (!endsArgument(tokens, index, !resolvesPath)) continue;
-      if (callee === "URL" && hasModuleUrlBase(tokens, index + 1)) {
-        yield moduleUrlPath(relativeUrlPath(path));
-        continue;
-      }
-      const requirePath =
-        callee === "require" ||
-        (resolvesPath && tokens[index - 4]?.text === "require");
-      yield requirePath ? path : moduleUrlPath(path);
-    } else if (
-      source[tokens[index].start] !== "`" &&
-      (previous === "from" || previous === "import")
-    ) {
-      yield moduleUrlPath(path);
-    }
-  }
-};
-
-const vitestImports = [
-  "mock",
-  "doMock",
-  "unmock",
-  "doUnmock",
-  "importActual",
-  "importMock",
-];
-const vitestSpecifiers = function* (source, tokens, literals) {
-  if (!vitestImports.some((method) => source.includes(method))) return;
-  for (let index = 0; index < tokens.length; index += 1) {
-    if (tokens[index].kind !== "id" || tokens[index].text !== "vi") continue;
-    if (tokens[index + 1]?.text !== ".") continue;
-    const method = tokens[index + 2]?.text;
-    if (!vitestImports.includes(method)) continue;
-    const open = callOpenAfterTypeArguments(tokens, index + 3);
-    if (open === undefined || !endsArgument(tokens, open + 1)) continue;
-    const specifier = literals.get(open + 1);
-    if (specifier !== undefined) yield moduleUrlPath(specifier);
-  }
-};
-
-const fixtureUrlDirectory = (path, source, tokens, index) => {
-  if (
-    !isUrlConstructorArgument(tokens, index) ||
-    tokens[index + 1]?.kind !== "id" ||
-    tokens[index + 2]?.kind !== "substitution-end" ||
-    tokens[index + 2].opensSubstitution ||
-    !hasModuleUrlBase(tokens, index + 3)
-  )
-    return undefined;
-  const start = tokens[index].start + 1;
-  const prefix = relativeUrlPath(
-    source.slice(start, source.indexOf("${", start)),
-  );
-  if (!prefix.endsWith("/") || /[\\?#]/u.test(prefix)) return undefined;
-  const decoded = moduleUrlPath(prefix);
-  if (!decoded) return undefined;
-  const directory = posix.join(posix.dirname(path), decoded);
-  return directory.startsWith("tests/fixtures/") ? directory : undefined;
-};
-
-const referencesOf = (path, source) => {
-  const tokens =
-    source.includes("/") || source.includes("URL")
-      ? tokenize(source).tokens
-      : [];
-  const literals = new Map();
-  const fixtureDirectories = [];
-  tokens.forEach((token, index) => {
-    if (token.kind !== "string") return;
-    if (token.opensSubstitution) {
-      const directory = fixtureUrlDirectory(path, source, tokens, index);
-      if (directory) fixtureDirectories.push(directory);
-      return;
-    }
-    const value = literalPath(source, token);
-    if (
-      value !== undefined &&
-      (value.includes("/") || isUrlConstructorArgument(tokens, index))
-    )
-      literals.set(index, value);
-  });
-  const imports = [
-    ...moduleSpecifiers(source, tokens, literals, path.endsWith(".cjs")),
-    ...vitestSpecifiers(source, tokens, literals),
-  ]
-    .filter(
-      (specifier) => specifier.startsWith("./") || specifier.startsWith("../"),
-    )
-    .flatMap((specifier) => {
-      const target = posix.normalize(
-        posix.join(posix.dirname(path), specifier),
-      );
-      return [target, target.replace(/\.(m?)js$/u, ".$1ts")];
-    });
-  return {
-    imports,
-    literalPaths: new Set(literals.values()),
-    fixtureDirectories,
-  };
-};
-
 export function traceAffectedTests({ files, snapshot }) {
   const untraced = files.flatMap((path) => untracedInput(path) ?? []);
 
   const tracked = snapshot.list();
   const trackedSet = new Set(tracked);
+  for (const path of files)
+    if (FULL_COVERAGE_REPORT_INPUTS.includes(path) && !trackedSet.has(path))
+      untraced.push(`Missing coverage reporter ${path}`);
   const tests = tracked.filter(isTest);
   const helpers = tracked.filter(isHelper);
+  const checkCompanions = (kind, allowed) => {
+    for (const path of files) {
+      if (!trackedSet.has(path))
+        untraced.push(`Missing ${kind} change input: ${path}`);
+      else if (!isTest(path) && !allowed(path))
+        untraced.push(`Mixed ${kind} change: ${path}`);
+    }
+  };
+  if (files.includes(LANE_PATHS))
+    checkCompanions(
+      "lane path",
+      (path) => path === LANE_PATHS || path === "CHANGELOG.md",
+    );
+  for (const { kind, inputs } of CI_TEST_GROUPS) {
+    if (!files.some((path) => inputs.includes(path))) continue;
+    for (const input of inputs)
+      if (!trackedSet.has(input))
+        untraced.push(`Missing ${kind} input: ${input}`);
+    checkCompanions(
+      kind,
+      (path) => inputs.includes(path) || path === "CHANGELOG.md",
+    );
+  }
+  if (files.some((path) => NIX_CHECK_INPUTS.has(path))) {
+    if (!trackedSet.has(".github/workflows/nix.yml"))
+      untraced.push("Missing Nix check workflow");
+    checkCompanions(
+      "Nix check",
+      (path) =>
+        NIX_CHECK_INPUTS.has(path) ||
+        path === "CHANGELOG.md" ||
+        path === "docs/getting-started/installation.md",
+    );
+  }
+  if (files.some((path) => VERIFIER_WORKFLOW_OWNERS.has(path)))
+    checkCompanions(
+      "verifier workflow",
+      (path) =>
+        VERIFIER_WORKFLOW_OWNERS.has(path) ||
+        path === "CHANGELOG.md" ||
+        path === "tests/support/workflowGit.ts" ||
+        path === "tests/support/workflowSteps.ts",
+    );
   const sources = snapshot.read([...tests, ...helpers]);
-  const references = new Map(
-    [...tests, ...helpers].map((path) => [
-      path,
-      referencesOf(path, sources.get(path) ?? ""),
-    ]),
-  );
+  const references = new Map();
+  const sourceOf = (file) => sources.get(file) ?? "";
+  const referencesFor = (file) => {
+    if (!references.has(file))
+      references.set(file, referencesOf(file, sourceOf(file)));
+    return references.get(file);
+  };
+  const candidateImports = (file, targets) =>
+    references.has(file) || mayImport(file, sourceOf(file), targets)
+      ? referencesFor(file).imports
+      : undefined;
+  const importsAny = (file, targets) =>
+    candidateImports(file, targets)?.some((target) => targets.has(target));
 
   const selected = new Map();
   const select = (path, reason) => {
@@ -573,22 +594,23 @@ export function traceAffectedTests({ files, snapshot }) {
     for (const test of tests)
       if (
         directories.has(posix.dirname(test)) &&
-        /\breaddir(?:Sync)?\s*\(/u.test(sources.get(test) ?? "")
+        /\breaddir(?:Sync)?\s*\(/u.test(sourceOf(test))
       )
         select(test, "beside");
   }
 
   const isNamedTarget = (path) =>
-    isTest(path) ||
-    path.startsWith("scripts/") ||
-    path.startsWith("tests/fixtures/");
+    isTest(path) || path.startsWith("scripts/") || isFixturePath(path);
   const mentionsPath = (file, path) =>
-    (sources.get(file) ?? "").includes(path) ||
-    references
-      .get(file)
-      .fixtureDirectories.some((directory) => path.startsWith(directory));
+    sourceOf(file).includes(path) ||
+    (isFixturePath(path) &&
+      sourceOf(file).includes("URL") &&
+      sourceOf(file).includes("${") &&
+      referencesFor(file).fixtureDirectories.some((directory) =>
+        path.startsWith(directory),
+      ));
   const hasLiteralPath = (file, path) =>
-    references.get(file).literalPaths.has(path);
+    sourceOf(file).includes(path) && referencesFor(file).literalPaths.has(path);
   const names = (file, paths, matches = mentionsPath) =>
     paths.some((path) => matches(file, path));
 
@@ -599,12 +621,7 @@ export function traceAffectedTests({ files, snapshot }) {
       scanned = reached.size;
       for (const helper of helpers) {
         if (reached.has(helper)) continue;
-        if (
-          references
-            .get(helper)
-            .imports.some((target) => reached.has(target)) ||
-          names(helper, namedReached, matches)
-        )
+        if (importsAny(helper, reached) || names(helper, namedReached, matches))
           reached.add(helper);
       }
     }
@@ -623,8 +640,7 @@ export function traceAffectedTests({ files, snapshot }) {
     }
   }
   for (const test of tests)
-    if (references.get(test).imports.some((target) => affected.has(target)))
-      select(test, "imports");
+    if (importsAny(test, affected)) select(test, "imports");
   const named = (reached) => [
     ...new Set([...files, ...[...reached].filter(isNamedTarget)]),
   ];
@@ -633,15 +649,13 @@ export function traceAffectedTests({ files, snapshot }) {
     const reached = throughHelpers([path], hasLiteralPath);
     const paths = [...reached].filter(isNamedTarget);
     return tests.some(
-      (test) =>
-        references.get(test).imports.some((target) => reached.has(target)) ||
-        names(test, paths, hasLiteralPath),
+      (test) => importsAny(test, reached) || names(test, paths, hasLiteralPath),
     );
   };
 
-  for (const fixture of files.filter(isTraceableFixture))
-    if (!hasTestConsumer(fixture))
-      untraced.push(`Input is not traced to tests: ${fixture}`);
+  for (const input of files.filter(requiresTestConsumer))
+    if (!hasTestConsumer(input))
+      untraced.push(`Input is not traced to tests: ${input}`);
   for (const library of changedModules.filter(isScriptLibrary))
     if (!hasTestConsumer(library))
       untraced.push(`No test reaches shared script module: ${library}`);
@@ -663,8 +677,7 @@ export function traceAffectedTests({ files, snapshot }) {
       const library = libraries.find(
         (path) =>
           targets.has(path) ||
-          (consumer !== "scripts/ci/scopes.mjs" &&
-            namesScriptBasename(source, path)),
+          (consumer !== LANE_PATHS && namesScriptBasename(source, path)),
       );
       if (library !== undefined)
         untraced.push(
@@ -680,15 +693,13 @@ export function traceAffectedTests({ files, snapshot }) {
   );
   if (changedOwners.size) {
     const launchers = throughHelpers(
-      helpers.filter((path) =>
-        LAUNCHES_BUILT_RUNTIME.test(sources.get(path) ?? ""),
-      ),
+      helpers.filter((path) => LAUNCHES_BUILT_RUNTIME.test(sourceOf(path))),
     );
     for (const test of tests) {
-      const targets = references.get(test).imports;
+      const targets = candidateImports(test, changedOwners);
       if (
-        targets.some((target) => changedOwners.has(posix.dirname(target))) &&
-        (LAUNCHES_BUILT_RUNTIME.test(sources.get(test) ?? "") ||
+        targets?.some((target) => changedOwners.has(posix.dirname(target))) &&
+        (LAUNCHES_BUILT_RUNTIME.test(sourceOf(test)) ||
           targets.some((target) => launchers.has(target)))
       )
         select(test, "built");
@@ -701,7 +712,7 @@ export function traceAffectedTests({ files, snapshot }) {
       if (
         posix.dirname(test) === posix.dirname(path) &&
         (test.startsWith(`${stem}.`) ||
-          /\breaddir(?:Sync)?\s*\(/u.test(sources.get(test) ?? ""))
+          /\breaddir(?:Sync)?\s*\(/u.test(sourceOf(test)))
       )
         select(test, "beside");
   }
@@ -727,7 +738,14 @@ export function traceAffectedTests({ files, snapshot }) {
 
 const full = (reason) => ({ version: 3, mode: "full", reason });
 
-export function planTestSelection({ files, event, tier, code, snapshot }) {
+export function planTestSelection({
+  files,
+  event,
+  tier,
+  code,
+  packageChecks,
+  snapshot,
+}) {
   if (event !== "pull_request" || tier !== "fast")
     return full("Main, ci:full and qualification runs execute every test");
   if (!code) return full("No portable tests run for this change");
@@ -750,6 +768,9 @@ export function planTestSelection({ files, event, tier, code, snapshot }) {
     }
   if (overCap) return { ...full(capReason), shadowFiles: paths };
   const reasons = Object.groupBy([...selected.values()], (reason) => reason);
+  const filesPerShard = packageChecks
+    ? FILES_PER_PACKAGE_SHARD
+    : FILES_PER_SHARD;
   return {
     version: 3,
     mode: "selected",
@@ -757,7 +778,7 @@ export function planTestSelection({ files, event, tier, code, snapshot }) {
       .map(([reason, entries]) => `${entries.length} ${reason}`)
       .join(", ")}`,
     files: paths,
-    shards: Math.min(MAX_SHARDS, Math.ceil(paths.length / FILES_PER_SHARD)),
+    shards: Math.min(MAX_SHARDS, Math.ceil(paths.length / filesPerShard)),
   };
 }
 

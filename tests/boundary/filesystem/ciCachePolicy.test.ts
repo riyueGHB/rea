@@ -16,6 +16,11 @@ import { parse } from "yaml";
 import { z } from "zod";
 
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
+import { scriptImportClosure } from "../../support/scriptImportClosure.js";
+import {
+  sparseCheckoutFiles,
+  trackedWorkflowFiles,
+} from "../../support/workflowGit.js";
 import {
   packageScriptNames,
   packageVerificationCommand,
@@ -586,7 +591,7 @@ printf '%s\n' 'C:\Users\runner with spaces\AppData\Local\npm-cache'
     );
     await chmod(npmStub, 0o755);
     await chmod(nodeStub, 0o755);
-    for (const [platform, arch, key, restoreKey] of [
+    for (const [platform, arch, key, restoreKey, reportsOnly = "false"] of [
       ["macOS", "arm64", "npm-download-macOS-arm64-locked-v1-lock-hash", ""],
       [
         "macOS",
@@ -602,12 +607,22 @@ printf '%s\n' 'C:\Users\runner with spaces\AppData\Local\npm-cache'
       ],
       [
         "Linux",
+        "arm64",
+        "npm-download-reports-Linux-arm64-locked-v1-lock-hash",
+        "npm-download-reports-Linux-arm64-",
+        "true",
+      ],
+      [
+        "Linux",
         "x64",
         "npm-download-Linux-x64-locked-v1-lock-hash",
         "npm-download-Linux-x64-",
       ],
     ]) {
-      const output = join(outputDirectory, platform + "-" + arch);
+      const output = join(
+        outputDirectory,
+        `${platform}-${arch}-${reportsOnly}`,
+      );
       execFileSync("bash", ["-euo", "pipefail", "-c", command], {
         env: {
           ...process.env,
@@ -619,6 +634,7 @@ printf '%s\n' 'C:\Users\runner with spaces\AppData\Local\npm-cache'
           LOCKFILES_HASH: "lock-hash",
           RUNNER_OS: platform,
           TEST_CACHE_ARCH: arch,
+          REPORTS_ONLY: reportsOnly,
         },
       });
       const lines = (await readFile(output, "utf8")).trimEnd().split(/\r?\n/u);
@@ -635,6 +651,8 @@ printf '%s\n' 'C:\Users\runner with spaces\AppData\Local\npm-cache'
     const action = await readAction();
     const policy = expectNpmCacheRouting(action);
     expect(action.inputs?.save?.default).toBe("false");
+    expect(action.inputs?.["reports-only"]?.default).toBe("false");
+    expect(policy.env?.REPORTS_ONLY).toBe("${{ inputs.reports-only }}");
     expect(action.outputs["can-save"]?.value).toBe(
       "${{ steps.context.outputs.can-save }}",
     );
@@ -680,7 +698,9 @@ printf '%s\n' 'C:\Users\runner with spaces\AppData\Local\npm-cache'
           expect(step.if).toBe(setup?.if);
           const npmCiIndex = steps.findIndex(
             (candidate, candidateIndex) =>
-              candidateIndex > index && candidate.run === "npm ci",
+              candidateIndex > index &&
+              typeof candidate.run === "string" &&
+              candidate.run.split("\n").includes("npm ci"),
           );
           expect(
             npmCiIndex,
@@ -1035,13 +1055,75 @@ it("deletes superseded caches only from the trusted follow-up workflow", async (
     "runs-on",
     "ubuntu-24.04-arm",
   );
-  const windowsNativeSteps = ci.jobs?.["windows-native-build"]?.steps ?? [];
-  const windowsNativeKey = windowsNativeSteps.find(
-    (step) => step.id === "windows-native-key",
+});
+
+it("keys Windows native builds on their package inputs and the 23:23 UTC sweep", async () => {
+  const ci = workflows.find(({ file }) => file === "ci.yml")?.workflow;
+  const steps = ci?.jobs?.["windows-native-build"]?.steps;
+  const run = z
+    .string()
+    .parse(steps?.find((step) => step.id === "windows-native-key")?.run);
+  const root = await createTestTempDirectory("rea-windows-cache-key-");
+  const output = join(root, "output");
+  const scripts = {
+    "build:windows-native": "node scripts/build-windows-native.mjs",
+    "verify:windows-native:artifact":
+      "node scripts/verify-windows-native-artifact.mjs",
+    lint: "first",
+  };
+  const manifest = { version: "1.0.0", scripts };
+  const key = async (
+    instant: string,
+    overrides: NodeJS.ProcessEnv = {},
+    pkg: unknown = manifest,
+  ) => {
+    await writeFile(join(root, "package.json"), JSON.stringify(pkg));
+    await writeFile(output, "");
+    const clock = 'date() { test "$*" = "-u +%s" && echo "$TEST_EPOCH"; }';
+    execFileSync("bash", ["-euo", "pipefail", "-c", `${clock}\n${run}`], {
+      cwd: root,
+      env: {
+        ...process.env,
+        GITHUB_OUTPUT: output,
+        TEST_EPOCH: String(Date.parse(instant) / 1000),
+        RUNNER_OS: "Linux",
+        RUNNER_ARCH: "ARM64",
+        ImageOS: "ubuntu",
+        ImageVersion: "1",
+        SOURCE_HASH: "source",
+        ...overrides,
+      },
+    });
+    return (await readFile(output, "utf8")).trim();
+  };
+  const sweep = "2026-12-31T23:23:00Z";
+  const current = await key(sweep);
+  expect(current).toMatch(
+    /^key=rea-windows-native-v5-Linux-ARM64-ubuntu-1-\d+-source-[0-9a-f]{64}$/u,
   );
-  expect(String(windowsNativeKey?.run)).toContain("ImageOS");
-  expect(String(windowsNativeKey?.run)).toContain("ImageVersion");
-  expect(String(windowsNativeKey?.run)).toContain("date -u +%Y-%m-%d");
+  expect(await key("2026-12-31T23:22:59Z")).not.toBe(current);
+  expect(await key("2027-01-01T00:00:00Z")).toBe(current);
+  expect(await key("2027-01-01T23:22:59Z")).toBe(current);
+  expect(await key("2027-01-01T23:23:00Z")).not.toBe(current);
+  for (const input of ["ImageOS", "ImageVersion", "SOURCE_HASH"])
+    expect(await key(sweep, { [input]: "changed" })).not.toBe(current);
+  expect(await key(sweep, {}, { ...manifest, version: "1.0.1" })).not.toBe(
+    current,
+  );
+  const withScript = (changes: Record<string, string>) =>
+    key(sweep, {}, { ...manifest, scripts: { ...scripts, ...changes } });
+  expect(await withScript({ lint: "second" })).toBe(current);
+  for (const name of [
+    "prebuild:windows-native",
+    "build:windows-native",
+    "postbuild:windows-native",
+    "verify:windows-native:artifact",
+  ]) {
+    const custom = { [name]: "npm run lint" };
+    const indirect = await withScript(custom);
+    expect(indirect).not.toBe(current);
+    expect(await withScript({ ...custom, lint: "second" })).not.toBe(indirect);
+  }
 });
 
 it("stages only the current build plan once for a cross-run cache miss", async () => {
@@ -1111,6 +1193,178 @@ it("shares the portable build cache for confirmed Windows tests", () => {
     expect(
       portableCache?.map((step) => evaluatePolicy(String(step.if), context)),
     ).toEqual([expected, expected]);
+  }
+});
+
+it("keeps the JVM build, Java fixtures and named suites in each matrix checkout", async () => {
+  const patches = await trackedWorkflowFiles("patches");
+  for (const [file, job] of [
+    ["real-jvm-archives.yml", "archive-selection"],
+    ["real-jvm-class-identity.yml", "class-identity"],
+    ["real-jvm-source.yml", "source"],
+  ] as const) {
+    const entry = workflows.find((item) => item.file === file);
+    const steps = entry?.workflow.jobs?.[job]?.steps ?? [];
+    const checkout = steps.find((step) =>
+      step.uses?.startsWith("actions/checkout@"),
+    )?.with;
+    expect(checkout?.["sparse-checkout-cone-mode"], file).toBe(false);
+    const rules = z.string().parse(checkout?.["sparse-checkout"]);
+    const requested = new Set(
+      steps.flatMap((step) =>
+        typeof step.run === "string"
+          ? (step.run.match(/\btests\/[\w./-]+\.(?:java|test\.ts)\b/gu) ?? [])
+          : [],
+      ),
+    );
+    expect(requested.size > 0, file).toBe(job !== "source");
+    const inputs = [
+      ".github/actions/npm-cache/action.yml",
+      ".agents/skills/reverse-engineer-anything/SKILL.md",
+      "package-lock.json",
+      ...patches,
+      "scripts/prepare.mjs",
+      "scripts/verify-jvm.mjs",
+      "scripts/verify/jvm/fetch-vineflower.sh",
+      "src/main.ts",
+      "src/application/java/JvmDebugMetadataService.ts",
+      "tsconfig.build.json",
+      "turbo.json",
+      ...requested,
+    ];
+    const support = [
+      "tests/fixtures/jvmDebugClass.ts",
+      "tests/support/testDeadlines.ts",
+    ];
+    const root = await createTestTempDirectory("rea-jvm-checkout-");
+    const selected = await sparseCheckoutFiles(root, rules, [
+      ...inputs,
+      ...support,
+      "docs/releases/notes.json",
+      "website/worker.mjs",
+      "src/adb/AdbCommand.test.ts",
+      "tests/acceptance/applications/unrelated.test.ts",
+    ]);
+    if (job !== "source") inputs.push(...support);
+    expect(selected, file).toEqual(inputs.toSorted());
+  }
+});
+
+it("keeps Windows build and verifier inputs in every standalone native checkout", async () => {
+  const nativeFiles = await trackedWorkflowFiles("native/windows");
+  expect(nativeFiles.length).toBeGreaterThan(0);
+  const inputs = [
+    ".gitattributes",
+    ".npmrc",
+    ".nvmrc",
+    "package.json",
+    ".github/actions/windows-cross-compiler/action.yml",
+    ".github/actions/ubuntu-archive/action.yml",
+    ".github/actions/host-apt-packages/action.yml",
+    ...nativeFiles,
+    "src/domain/dosMz.test.ts",
+    "src/domain/peCoffHeader.test.ts",
+    "src/domain/peOptionalHeader.test.ts",
+    "src/domain/peSectionHeader.test.ts",
+    "src/domain/windowsNativeArtifact.test.ts",
+    ...(await scriptImportClosure([
+      "scripts/build-windows-native.mjs",
+      "scripts/verify-windows-native-artifact.mjs",
+    ])),
+  ];
+  const inspection = "tests/fixtures/windows-native-inspection-failure.cc";
+  const boundary = "tests/fixtures/windows/processBoundary.cc";
+  for (const [file, job, ...fixtures] of [
+    ["ci.yml", "windows-native-build", inspection, boundary],
+    ["real-android-metadata.yml", "windows-native"],
+    ["real-client-registration.yml", "opencode-windows-native"],
+    ["real-cutter.yml", "windows-native-artifact"],
+    ["real-ghidra-windows.yml", "native-artifact", boundary],
+    ["real-jvm-source.yml", "windows-native"],
+  ] as const) {
+    const entry = workflows.find((item) => item.file === file);
+    const steps = entry?.workflow.jobs?.[job]?.steps;
+    if (job === "windows-native-build") {
+      const { SOURCE_HASH } = z
+        .object({ SOURCE_HASH: z.string() })
+        .parse(steps?.find((step) => step.id === "windows-native-key")?.env);
+      const patterns = Array.from(
+        SOURCE_HASH.matchAll(/'([^']+)'/gu),
+        (match) => match[1]!,
+      );
+      for (const path of [...inputs, ...fixtures])
+        expect(
+          patterns.some((pattern) => posix.matchesGlob(path, pattern)),
+          path,
+        ).toBe(path !== "package.json");
+    }
+    const checkout = steps?.find((step) =>
+      step.uses?.startsWith("actions/checkout@"),
+    )?.with;
+    expect(checkout?.["sparse-checkout-cone-mode"], file).toBe(false);
+    const rules = z.string().parse(checkout?.["sparse-checkout"]);
+    const root = await createTestTempDirectory("rea-windows-checkout-");
+    const selected = await sparseCheckoutFiles(root, rules, [
+      ...inputs,
+      inspection,
+      boundary,
+      "scripts/prepare.mjs",
+      "scripts/lib/test-projects.mjs",
+      "src/domain/sqlite/other.ts",
+      "tests/fixtures/temporaryDirectory.ts",
+      "website/worker.mjs",
+    ]);
+    expect(selected, file).toEqual([...inputs, ...fixtures].toSorted());
+  }
+});
+
+it("skips unused Windows fixture builds only on selected PR cache misses", () => {
+  const native = workflows.find(({ file }) => file === "ci.yml")?.workflow
+    .jobs?.["windows-native-build"];
+  const steps = native?.steps ?? [];
+  const controlsOnly = z.string().parse(native?.env?.WINDOWS_CONTROLS_ONLY);
+  const builds = steps.filter(
+    (step) =>
+      step.run ===
+        "node scripts/build-windows-native.mjs --inspection-fixture" ||
+      step.name === "Build Windows process boundary fixture",
+  );
+  expect(builds).toHaveLength(2);
+  const verify = steps.find(
+    (step) => step.name === "Verify cross-built Windows test fixtures",
+  );
+  for (const [event, mode, curated, hit, build, check] of [
+    ["pull_request", "selected", "false", "", false, false],
+    ["pull_request", "selected", "false", "false", false, false],
+    ["pull_request", "selected", "false", "true", false, true],
+    ["pull_request", "selected", "true", "", true, true],
+    ["pull_request", "selected", "true", "true", false, true],
+    ["pull_request", "selected", "", "", true, true],
+    ["pull_request", "full", "false", "", true, true],
+    ["pull_request", "", "false", "", true, true],
+    ["push", "selected", "false", "", true, true],
+    ["schedule", "selected", "false", "", true, true],
+    ["workflow_dispatch", "selected", "false", "", true, true],
+  ] as const) {
+    const only = evaluatePolicy(controlsOnly, {
+      github: { event_name: event },
+      needs: {
+        changes: { outputs: { test_mode: mode } },
+        build: { outputs: { windows_curated: curated } },
+      },
+    });
+    const context = {
+      env: { WINDOWS_CONTROLS_ONLY: String(only) },
+      steps: { "windows-native-cache": { outputs: { "cache-hit": hit } } },
+    };
+    const runs = (condition: unknown) =>
+      evaluatePolicy(z.string().parse(condition), context);
+    const label = JSON.stringify({ event, mode, curated, hit });
+    expect(
+      builds.map((step) => runs(step.if)),
+      label,
+    ).toEqual([build, build]);
+    expect(runs(verify?.if), label).toBe(check);
   }
 });
 
@@ -1213,20 +1467,31 @@ it("publishes verified Windows artifacts only for selected consumers", () => {
 });
 
 it("publishes each hosted npm download cache from one writer", async () => {
-  const writers: { file: string; job: string; save: string }[] = [];
+  const writers: {
+    file: string;
+    job: string;
+    save: string;
+    reportsOnly: string | undefined;
+  }[] = [];
   for (const { file, workflow } of workflows)
     for (const [job, definition] of Object.entries(workflow.jobs ?? {}))
       for (const step of definition.steps ?? []) {
         if (step.uses !== "./.github/actions/npm-cache") continue;
-        const save = z
-          .record(z.string(), z.unknown())
-          .parse(step.with ?? {}).save;
+        const { save, "reports-only": reportsOnly } = z
+          .record(z.string(), z.string())
+          .parse(step.with ?? {});
         if (save === undefined) continue;
-        writers.push({ file, job, save: z.string().parse(save) });
+        writers.push({ file, job, save, reportsOnly });
       }
   expect(writers).toEqual([
     { file: "ci.yml", job: "static", save: "true" },
     { file: "ci.yml", job: "build", save: expect.any(String) },
+    {
+      file: "ci.yml",
+      job: "test",
+      reportsOnly: expect.any(String),
+      save: "${{ env.SUITE_PASSED }}",
+    },
     {
       file: "ci.yml",
       job: "package-e2e",
