@@ -479,29 +479,36 @@ describe("TTY setup dry run", () => {
     },
   );
 
-  it.each([
-    { client: "cline", args: [] },
-    { client: "cursor", args: ["--tool-pack", "choose"] },
-  ])(
-    "offers smaller tool sets for $client before asking to write",
-    async ({ client, args }) => {
-      const home = await createTestTempDirectory("rea-cli-setup-pack-");
-      const config = join(home, "cline.json");
-      const { output } = await runSetupInTty(
-        home,
-        ["--client", client, "--skill=false", ...args],
-        false,
-        { CLINE_MCP_SETTINGS_PATH: config },
-        { packInput: "\u001b[B\r" },
-      );
-      expect(output).toContain("Which tools should your agent see?");
-      expect(output).toContain("Tool selection — Android apps");
-      expect(output).toMatch(setupApprovalQuestion);
-      await expect(
-        access(client === "cline" ? config : join(home, ".cursor/mcp.json")),
-      ).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
+  it("offers smaller tool sets on request before asking to write", async () => {
+    const home = await createTestTempDirectory("rea-cli-setup-pack-");
+    const { output } = await runSetupInTty(
+      home,
+      ["--client", "cursor", "--skill=false", "--tool-pack", "choose"],
+      false,
+      {},
+      { packInput: "\u001b[B\r" },
+    );
+    expect(output).toContain("Which tools should your agent see?");
+    expect(output).toContain("Tool selection — Android apps");
+    expect(output).toMatch(setupApprovalQuestion);
+    await expect(access(join(home, ".cursor/mcp.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("does not ask a Cline setup to choose tools", async () => {
+    const home = await createTestTempDirectory("rea-cli-setup-cline-");
+    const config = join(home, "cline.json");
+    const { output } = await runSetupInTty(
+      home,
+      ["--client", "cline", "--skill=false"],
+      false,
+      { CLINE_MCP_SETTINGS_PATH: config },
+    );
+    expect(output).not.toContain("Which tools should your agent see?");
+    expect(output).toMatch(setupApprovalQuestion);
+    await expect(access(config)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it("cancels the tool picker without applying the setup plan", async () => {
     const home = await createTestTempDirectory("rea-cli-setup-pack-cancel-");
@@ -1001,6 +1008,21 @@ describe("setup review", () => {
     expect(stderr).toContain("Adds /isolated/rea-runtime.tar.xz");
     expect(stderr).not.toContain("Install REA build-computer runtime");
   });
+
+  it("does not announce changes for an empty plan", () => {
+    const unchanged = rendered(() =>
+      renderSetupPlan([], undefined, "Dry run complete."),
+    );
+    expect(unchanged).toContain("Nothing needs to change.");
+    expect(unchanged).not.toContain("Setup will make these changes");
+
+    const unselected = rendered(() =>
+      renderSetupPlan([], "No AI agent was selected.", "No changes were made."),
+    );
+    expect(unselected).toContain("No AI agent was selected.");
+    expect(unselected).not.toContain("Nothing needs to change.");
+    expect(unselected).not.toContain("Setup will make these changes");
+  });
 });
 
 describe("interactive setup completion", () => {
@@ -1049,7 +1071,7 @@ describe("interactive setup completion", () => {
       renderInteractiveSetupResult(
         {
           ...result,
-          nextStep: setupNextStep(result.clients, result.doctor, host),
+          nextStep: setupNextStep(result, "npx rea-agents", host),
         },
         environment,
       ),

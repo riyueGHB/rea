@@ -83,8 +83,14 @@ For scripts, `rea setup --json` reports the plan without applying it and
 includes a compact `.doctor` summary. Use `--yes --client <client-id>` to
 apply to named clients, or `--yes --all-detected` for every detected
 client. Using both scope options combines them. With neither scope flag,
-`--yes` selects only existing REA-owned registrations. Add
+`--yes` refreshes only existing REA-owned registrations. Add
 `--install-hopper` to approve a Hopper install in a script.
+
+If REA is not connected to any agent, a script must say what to set up: an
+agent, the skill with `--skill`, Hopper with `--install-hopper`, or a desktop
+build. Otherwise setup changes nothing, even with `--yes`. It returns `needs_confirmation` with a plan for the
+agents it found, and `remediation` gives the command that applies that plan. An
+agent running setup for you should show you the plan before it runs that command.
 
 Setup writes prompts and progress to stderr. Use `--accessible` for
 sequential yes/no prompts or `NO_COLOR=1` to turn off color. Redirecting any
@@ -1670,6 +1676,10 @@ npx rea-agents@latest setup
 You can ask your agent to run the command. Setup backs up the configuration
 when it replaces the stale registration. After you approve the plan, restart
 the affected client.
+
+npx keeps `rea-agents` and `rea-agents@latest` in separate cache folders. If
+both hold the same build of REA, doctor accepts a registration that uses either
+one with the same runtime.
 
 If the launcher still points to another installed copy of REA, setup can
 refresh it when the saved script matches that package's declared CLI entry.

@@ -596,6 +596,29 @@ it.each([
     unrelated: "scripts/ci/release-recovery.mjs",
   },
   {
+    kind: "release recovery",
+    inputs: ["scripts/ci/release-recovery.mjs"],
+    dedicated: [
+      ...releaseWorkflowTests,
+      "tests/boundary/filesystem/ciCodeqlScope.test.ts",
+      "tests/process-global/curatedWindowsLane.test.ts",
+    ],
+    unrelated: ".github/workflows/release-recovery.yml",
+  },
+  {
+    kind: "comment checker",
+    inputs: [
+      "scripts/lint/new-comments.mjs",
+      "scripts/lint/fixture-comments.mjs",
+    ],
+    dedicated: [
+      "tests/boundary/filesystem/ciPrEvents.test.ts",
+      "tests/boundary/filesystem/ciTestReports.test.ts",
+      "tests/boundary/filesystem/newComments.test.ts",
+    ],
+    unrelated: "scripts/ci/release-recovery.mjs",
+  },
+  {
     kind: "module owners",
     inputs: ["scripts/ci/test-owners.mjs"],
     dedicated: [...routingTests, ...Object.values(MODULE_TEST_OWNERS).flat()],
@@ -825,6 +848,31 @@ it("selects a registry guard when a named test changes or moves", () => {
   expect(
     selectedFiles(plan([registered, moved], { ...sources, [moved]: "" })),
   ).toEqual([inventory, moved, guard]);
+});
+
+it("keeps named tests and fixture readers together in mixed changes", () => {
+  const first = "src/domain/First.test.ts";
+  const second = "src/domain/Second.test.ts";
+  const fixture = "tests/fixtures/cards/item.json";
+  const reader = "tests/evaluation/reader.test.ts";
+  const registry = "tests/evaluation/registry.test.ts";
+  const template = "tests/evaluation/template.test.ts";
+  const result = plan([first, second, fixture], {
+    [first]: "",
+    [second]: "",
+    [fixture]: "{}",
+    [reader]: `readFileSync("${fixture}");`,
+    [registry]: `const files = ["${second}"];`,
+    [template]: "new URL(`../fixtures/cards/${name}`, import.meta.url);",
+    "tests/evaluation/other.test.ts": 'const file = "other/Second.test.ts";',
+  });
+  expect(selectedFiles(result)).toEqual([
+    first,
+    second,
+    reader,
+    registry,
+    template,
+  ]);
 });
 
 it("runs the inventory owner, not the complete suite, when a change only removes tests", () => {
@@ -1534,6 +1582,24 @@ it("decodes module URL paths exactly once while keeping require paths literal", 
     encoded,
     url,
   ]);
+});
+
+it("traces UTF-8 imports beside invalid escapes and literal percent names", () => {
+  const decoded = "tests/fixtures/café.mjs";
+  const literal = "tests/fixtures/caf%C3%A9.mjs";
+  const direct = "tests/boundary/cli/direct.test.ts";
+  const mixed = "tests/boundary/cli/mixed.test.ts";
+  const common = "tests/boundary/cli/common.test.ts";
+  const sources = {
+    [decoded]: "",
+    [literal]: "",
+    [direct]: 'import "../../fixtures/caf%C3%A9.mjs";',
+    [mixed]: 'const data = "%FF"; import("../../fixtures/caf%C3%A9.mjs");',
+    [common]: 'import "../../fixtures/read.cjs";',
+    "tests/fixtures/read.cjs": 'require("./caf%C3%A9.mjs");',
+  };
+  expect(selectedFiles(plan([decoded], sources))).toEqual([direct, mixed]);
+  expect(selectedFiles(plan([literal], sources))).toEqual([common]);
 });
 
 it("adds possible fixture URL readers without using them as proof of coverage", () => {

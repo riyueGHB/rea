@@ -68,9 +68,7 @@ export async function additionalCheckoutTests(files, listTests) {
 
 export function workflowCheckoutTests(files, listTests) {
   const testsIn = ({ paths }) =>
-    paths.filter(
-      (pattern) => pattern.startsWith("tests/") || pattern.endsWith(".test.ts"),
-    );
+    paths.filter((pattern) => pattern.startsWith("tests/") || isTest(pattern));
   const patterns = [];
   if (files.includes(CI_CHANGE_SCOPE_TEST))
     patterns.push(
@@ -311,7 +309,8 @@ const ownedTests = (path) => [
   ...bridgeOwnersFor(path).flatMap(({ ownerGlobs }) => ownerGlobs),
 ];
 
-const isTest = (path) => path.endsWith(".test.ts");
+const TEST_SUFFIX = ".test.ts";
+const isTest = (path) => path.endsWith(TEST_SUFFIX);
 const isPresentationOwner = (path) =>
   !isTest(path) &&
   /^src\/(?:server|contracts|main|cli)\/|^src\/(?:main|cli)\.ts$/u.test(path);
@@ -377,6 +376,14 @@ const SHARED_WORKFLOW_TESTS = [
   "tests/boundary/filesystem/ciRequiredLanes.test.ts",
   "tests/boundary/filesystem/workflowActionPinning.test.ts",
 ];
+const RELEASE_WORKFLOW_TESTS = [
+  ...SHARED_WORKFLOW_TESTS,
+  "tests/boundary/filesystem/ciVerifiedPackage.test.ts",
+  "tests/boundary/filesystem/mcpRegistryPublication.test.ts",
+  "tests/boundary/filesystem/releaseCheckpoint.test.ts",
+  "tests/boundary/filesystem/releaseRecovery.test.ts",
+  "tests/boundary/filesystem/releaseWorkflow.test.ts",
+];
 const ROUTING_TESTS = [
   "tests/boundary/filesystem/ciChangePlanLifecycleScripts.test.ts",
   CI_CHANGE_SCOPE_TEST,
@@ -389,6 +396,7 @@ const ROUTING_TESTS = [
   CURATED_WINDOWS_TEST,
 ];
 const workflowPath = (name) => `.github/workflows/${name}.yml`;
+const CI_WORKFLOW_READER = "tests/support/workflowSteps.ts";
 const CI_COMPANION_WORKFLOWS = {
   mutation: [
     "tests/boundary/filesystem/ciFeedback.test.ts",
@@ -401,7 +409,10 @@ const CI_TEST_GROUPS = [
   {
     kind: "CI workflow",
     inputs: [CI_WORKFLOW],
-    companions: Object.keys(CI_COMPANION_WORKFLOWS).map(workflowPath),
+    companions: [
+      CI_WORKFLOW_READER,
+      ...Object.keys(CI_COMPANION_WORKFLOWS).map(workflowPath),
+    ],
     tests: [
       ...SHARED_WORKFLOW_TESTS,
       ...ROUTING_TESTS,
@@ -421,13 +432,28 @@ const CI_TEST_GROUPS = [
       "docs/development/releasing.md",
       "tests/support/workflowGit.ts",
     ],
+    tests: RELEASE_WORKFLOW_TESTS,
+  },
+  {
+    kind: "release recovery",
+    inputs: ["scripts/ci/release-recovery.mjs"],
+    tests: [
+      ...RELEASE_WORKFLOW_TESTS,
+      "tests/boundary/filesystem/ciCodeqlScope.test.ts",
+      CURATED_WINDOWS_TEST,
+    ],
+  },
+  {
+    kind: "comment checker",
+    inputs: [
+      "scripts/lint/new-comments.mjs",
+      "scripts/lint/fixture-comments.mjs",
+    ],
     tests: [
       ...SHARED_WORKFLOW_TESTS,
-      "tests/boundary/filesystem/ciVerifiedPackage.test.ts",
-      "tests/boundary/filesystem/mcpRegistryPublication.test.ts",
-      "tests/boundary/filesystem/releaseCheckpoint.test.ts",
-      "tests/boundary/filesystem/releaseRecovery.test.ts",
-      "tests/boundary/filesystem/releaseWorkflow.test.ts",
+      "tests/boundary/filesystem/ciPrEvents.test.ts",
+      "tests/boundary/filesystem/ciTestReports.test.ts",
+      "tests/boundary/filesystem/newComments.test.ts",
     ],
   },
   {
@@ -763,7 +789,7 @@ export function traceAffectedTests({ files, snapshot }) {
         isWorkflowInput(path) ||
         CI_TEST_DOCS.has(path) ||
         path === "tests/support/workflowGit.ts" ||
-        path === "tests/support/workflowSteps.ts",
+        path === CI_WORKFLOW_READER,
     );
   const sources = snapshot.read([...tests, ...helpers]);
   const references = new Map();
@@ -791,10 +817,10 @@ export function traceAffectedTests({ files, snapshot }) {
   const changedTests = files.filter(isTest);
   for (const path of changedTests) select(path, "changed");
   if (changesWorkflow) {
-    const reader = "tests/support/workflowSteps.ts";
-    if (!trackedSet.has(reader))
-      untraced.push(`Missing CI workflow reader: ${reader}`);
-    changedModules.push(reader);
+    if (!trackedSet.has(CI_WORKFLOW_READER))
+      untraced.push(`Missing CI workflow reader: ${CI_WORKFLOW_READER}`);
+    if (!changedModules.includes(CI_WORKFLOW_READER))
+      changedModules.push(CI_WORKFLOW_READER);
     for (const path of tests)
       if (
         path.startsWith("tests/boundary/filesystem/ci") ||
@@ -833,17 +859,31 @@ export function traceAffectedTests({ files, snapshot }) {
       ));
   const hasLiteralPath = (file, path) =>
     sourceOf(file).includes(path) && referencesFor(file).literalPaths.has(path);
-  const names = (file, paths, matches = mentionsPath) =>
-    paths.some((path) => matches(file, path));
+  const matchNames = (paths, matches = mentionsPath) => {
+    const otherPaths = paths.filter(
+      (path) => !isTest(path) || isFixturePath(path),
+    );
+    const multipleTests = paths.length - otherPaths.length > 1;
+    return (file) => {
+      const candidates =
+        multipleTests && !sourceOf(file).includes(TEST_SUFFIX)
+          ? otherPaths
+          : paths;
+      return candidates.some((path) => matches(file, path));
+    };
+  };
 
   const throughHelpers = (seed, matches = mentionsPath) => {
     const reached = new Set(seed);
     for (let scanned = 0; scanned < reached.size;) {
-      const namedReached = [...reached].slice(scanned).filter(isNamedTarget);
+      const namesReached = matchNames(
+        [...reached].slice(scanned).filter(isNamedTarget),
+        matches,
+      );
       scanned = reached.size;
       for (const helper of helpers) {
         if (reached.has(helper)) continue;
-        if (importsAny(helper, reached) || names(helper, namedReached, matches))
+        if (importsAny(helper, reached) || namesReached(helper))
           reached.add(helper);
       }
     }
@@ -869,9 +909,12 @@ export function traceAffectedTests({ files, snapshot }) {
 
   const hasTestConsumer = (path) => {
     const reached = throughHelpers([path], hasLiteralPath);
-    const paths = [...reached].filter(isNamedTarget);
+    const namesReached = matchNames(
+      [...reached].filter(isNamedTarget),
+      hasLiteralPath,
+    );
     return tests.some(
-      (test) => importsAny(test, reached) || names(test, paths, hasLiteralPath),
+      (test) => importsAny(test, reached) || namesReached(test),
     );
   };
 
@@ -950,9 +993,8 @@ export function traceAffectedTests({ files, snapshot }) {
       if (patterns.some((glob) => matchesGlob(test, glob)))
         select(test, "owner");
   }
-  const reachedPaths = named(affected);
-  for (const test of tests)
-    if (names(test, reachedPaths)) select(test, "names");
+  const namesAffected = matchNames(named(affected));
+  for (const test of tests) if (namesAffected(test)) select(test, "names");
   if (
     selected.size > 0 &&
     files.some((path) => /^scripts\/.+\.(?:m?js|ts)$/u.test(path))

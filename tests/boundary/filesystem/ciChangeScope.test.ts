@@ -376,6 +376,15 @@ it("focuses CI step edits only when both diffs preserve the portable workflow", 
       },
       repository,
     ).testSelection;
+  const editedReader = await change(directory, [reader], "export {};\n");
+  expect(selection(editedReader)).toEqual(focused.testSelection);
+  expect(selection(head, editedReader)).toMatchObject({ mode: "full" });
+  await git(directory, ["rm", "--", reader]);
+  expect(selection(await commitIndex(directory))).toMatchObject({
+    mode: "full",
+  });
+  await change(directory, [reader]);
+
   for (const unsafe of [
     candidate.replace("npm ci", "npm install"),
     candidate.replace("*shared", "npm test"),
@@ -863,6 +872,7 @@ const fixtureLifecycleLanes = {
 it.each([
   "scripts/rea.mjs",
   "scripts/lib/cli-compiled-runtime.mjs",
+  "scripts/lib/cli-dispatch.mjs",
   "scripts/lib/cli-process-environment.mjs",
   "scripts/lib/runtime-admission.mjs",
   "scripts/lib/runtime-admission.d.mts",
@@ -1497,6 +1507,41 @@ it("retains affected Windows tests alongside package verification", async () => 
   expect(checkout.split("\n")).toEqual(
     expect.arrayContaining(["/" + curated, "/" + windows]),
   );
+});
+
+it("skips SQLite runtimes only for selected tests outside the compatibility suites", async () => {
+  const { directory, base } = await fixture();
+  const paths = [
+    "src/domain/jsonValue.test.ts",
+    "src/sqlite/SqliteDatabaseFailures.test.ts",
+  ];
+  const tests = await change(directory, paths, portableTest);
+  expect(await classify(directory, base, tests)).toMatchObject({
+    code: true,
+    sqlite: false,
+    testSelection: { mode: "selected", files: paths },
+  });
+  expect(
+    await classify(directory, base, tests, "pull_request", true),
+  ).toMatchObject({ sqlite: true });
+  const mixed = await change(directory, ["tests/fixtures/deferred.ts"]);
+  expect(await classify(directory, base, mixed)).toMatchObject({
+    sqlite: true,
+  });
+});
+
+it.each([
+  "src/application/sqlite/SqliteDatabaseService.test.ts",
+  "tests/boundary/sqlite/sqliteDatabaseCleanup.test.ts",
+  "tests/acceptance/sqliteDatabaseCli.test.ts",
+  "tests/boundary/mcp/serverLifecycleMcp.test.ts",
+])("keeps SQLite runtimes for selected suite input %s", async (path) => {
+  const { directory, base } = await fixture();
+  const head = await change(directory, [path], portableTest);
+  expect(await classify(directory, base, head)).toMatchObject({
+    sqlite: true,
+    testSelection: { mode: "selected", files: [path] },
+  });
 });
 
 it("keeps installed packages, the Windows compiler and affected tests on selected test-only PRs", async () => {
@@ -4269,6 +4314,11 @@ it("selects native MCP registration for Windows build and production entry point
     ["scripts/verify-windows-native-artifact.mjs", true],
     ["native/windows/src/process.cc", true],
     ["native/windows/README.md", false],
+    ["src/application/Setup.ts", true],
+    ["src/application/Setup.fixture.ts", false],
+    ["src/application/Setup.fixtureHelper.ts", true],
+    ["src/contracts/advertisedTool.ts", true],
+    ["src/contracts/advertisedSchemaValidator.fixture.ts", false],
     ["src/cli.ts", true],
     ["src/cliOneShot.ts", true],
     ["src/main.ts", true],
