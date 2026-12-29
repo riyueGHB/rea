@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 
 import { expect, it } from "vitest";
 
+import { SELECTION_TEST_FIXTURES } from "../../scripts/ci/scopes.mjs";
 import { MODULE_TEST_OWNERS } from "../../scripts/ci/test-owners.mjs";
 import {
   parseTestSelection,
@@ -75,6 +76,45 @@ it("follows test and verifier imports and directory scans, not production import
   expect(selectedFiles(plan(["scripts/verify-thing.mjs"], sources))).toEqual([
     "tests/boundary/filesystem/verifier.test.ts",
   ]);
+});
+
+it("traces TypeScript verifiers and their imports through JavaScript specifiers", () => {
+  const verifier = "scripts/verify/named-guard.mts";
+  const shared = "scripts/verify/shared.mjs";
+  const direct = "tests/evaluation/direct.test.ts";
+  const consumer = "tests/evaluation/typed.test.ts";
+  const sources = {
+    [verifier]: 'import "./shared.mjs";',
+    [shared]: "",
+    [direct]: 'import "../../scripts/verify/shared.mjs";',
+    [consumer]: 'import "../../scripts/verify/named-guard.mjs";',
+    "tests/evaluation/unrelated.test.ts": "",
+  };
+
+  expect(selectedFiles(plan([verifier], sources))).toEqual([consumer]);
+  expect(selectedFiles(plan([shared], sources))).toEqual([direct, consumer]);
+  expectFullPlan(
+    plan([verifier, direct], { ...sources, [consumer]: "" }),
+    `Input is not traced to tests: ${verifier}`,
+  );
+  expectFullPlan(
+    plan([verifier], { [consumer]: sources[consumer] }),
+    `Input is not traced to tests: ${verifier}`,
+  );
+});
+
+it("keeps the full suite for shared script libraries used by TypeScript verifiers", () => {
+  const library = "scripts/lib/shared.mjs";
+  const verifier = "scripts/verify-example.mts";
+  expectFullPlan(
+    plan([library], {
+      [library]: "",
+      [verifier]: 'import "./lib/shared.mjs";',
+      "tests/evaluation/direct.test.ts":
+        'import "../../scripts/lib/shared.mjs";',
+    }),
+    `Script consumer is not traced: ${verifier} uses ${library}`,
+  );
 });
 
 it("selects tests that mock a changed module with vi.doMock", () => {
@@ -198,6 +238,7 @@ const timingReportTests = [
   "tests/boundary/filesystem/ciJobTimingsBatch.test.ts",
 ];
 const jobTimings = "scripts/ci/job-timings.mjs";
+const testingGuides = ["docs/development/testing.md", "docs/testing-lanes.md"];
 const routingTests = [
   "tests/boundary/filesystem/ciChangePlanLifecycleScripts.test.ts",
   "tests/boundary/filesystem/ciChangeScope.test.ts",
@@ -210,7 +251,7 @@ const routingTests = [
   "tests/process-global/curatedWindowsLane.test.ts",
 ];
 
-it("selects the CI routing tests only for edits to the path table, tests and changelog", () => {
+it("selects the CI routing tests for the path table and falls back for unknown inputs", () => {
   const table = "scripts/ci/scopes.mjs";
   const changed = "tests/evaluation/extra.test.ts";
   const sources: Record<string, string> = {
@@ -243,13 +284,7 @@ it("selects the CI routing tests only for edits to the path table, tests and cha
   );
 });
 
-it("selects shared and dedicated verifier workflow tests with their changed consumers", () => {
-  const sqlite = ".github/workflows/sqlite-runtime.yml";
-  const capture = ".github/workflows/real-web-network-captures.yml";
-  const helper = "tests/support/workflowGit.ts";
-  const consumer = "tests/boundary/filesystem/checkouts.test.ts";
-  const changed = "tests/evaluation/extra.test.ts";
-  const notes = "tests/boundary/filesystem/releaseNotes.test.ts";
+const verifierWorkflowInventory = () => {
   const common = [
     "tests/boundary/filesystem/ciCachePolicy.test.ts",
     "tests/boundary/filesystem/ciChangeScope.test.ts",
@@ -266,7 +301,11 @@ it("selects shared and dedicated verifier workflow tests with their changed cons
       "real-apk-signature",
       "real-binary-layout",
       "real-browser",
+      "real-cutter",
+      "real-ghidra-windows",
       "real-go-binary",
+      "real-hopper",
+      "real-hopper-linux",
       "real-javascript-recovery",
       "real-recorded-crash",
       "real-web-network-captures",
@@ -274,12 +313,24 @@ it("selects shared and dedicated verifier workflow tests with their changed cons
       "real-web-source-map",
     ],
     [download]: ["real-web-network-captures"],
+    "tests/boundary/cli/cutterVerifierPlatform.test.ts": ["real-cutter"],
     "tests/boundary/filesystem/ciBuildArchives.test.ts": [
+      "nix",
       "real-client-registration",
+      "real-termux",
+    ],
+    "tests/boundary/filesystem/ciCodeqlScope.test.ts": ["codeql"],
+    "tests/boundary/filesystem/ciFeedback.test.ts": ["mutation"],
+    "tests/boundary/filesystem/mutationWorkflow.test.ts": ["mutation"],
+    "tests/boundary/filesystem/reverseToolsMutationConfig.test.ts": [
+      "mutation",
     ],
     "tests/boundary/filesystem/ghidraBridgeSources.test.ts": [
       "ghidra-bridge-sources",
     ],
+    "tests/boundary/filesystem/nixRegistration.test.ts": ["nix"],
+    "tests/boundary/filesystem/nixToolchain.test.ts": ["nix"],
+    "tests/boundary/filesystem/nixWorkflow.test.ts": ["nix"],
     "tests/boundary/filesystem/realJvmArchivesWorkflow.test.ts": [
       "real-jvm-archives",
     ],
@@ -288,12 +339,16 @@ it("selects shared and dedicated verifier workflow tests with their changed cons
       "website-contributors",
       "website-pages",
     ],
+    "tests/conformance/providers/ghidra/realGhidraWindowsWorkflow.test.ts": [
+      "real-ghidra-windows",
+    ],
     "tests/evaluation/providerRequiredCases.test.ts": [
       "real-packet-capture",
       "real-signal-recording",
     ],
   };
   const workflows = new Set([
+    "pages",
     "real-android-metadata",
     "real-evm-interface",
     "real-jvm-class-identity",
@@ -302,18 +357,87 @@ it("selects shared and dedicated verifier workflow tests with their changed cons
     "sqlite-runtime",
     ...Object.values(dedicated).flat(),
   ]);
+  return { common, checkout, download, dedicated, workflows };
+};
+
+it("runs the shared build archive checks for all three workflow consumers", () => {
+  const { common, dedicated } = verifierWorkflowInventory();
+  const archive = "scripts/ci/archive-build-sources.sh";
+  const consumers = ["nix", "real-client-registration", "real-termux"].map(
+    (name) => `.github/workflows/${name}.yml`,
+  );
+  const expected = [
+    ...common,
+    ...Object.entries(dedicated).flatMap(([test, names]) =>
+      names.includes("nix") ? [test] : [],
+    ),
+  ].sort();
+  const extra = "tests/evaluation/extra.test.ts";
+  const sources = Object.fromEntries(
+    [archive, ...consumers, ...expected, extra, ...testingGuides].map(
+      (path) => [path, ""],
+    ),
+  );
+
+  expect(selectedFiles(plan([archive], sources))).toEqual(expected);
+  const paths = [archive, ...consumers, extra, ...testingGuides];
+  expect(selectedFiles(plan(paths, sources))).toEqual(
+    [...expected, extra].sort(),
+  );
+  const helper = "tests/support/workflowSteps.ts";
+  const reader = "tests/evaluation/reader.test.ts";
+  expect(
+    selectedFiles(
+      plan([...paths, helper], {
+        ...sources,
+        [helper]: "",
+        [reader]: 'import "../support/workflowSteps.js";',
+      }),
+    ),
+  ).toEqual([...expected, extra, reader].sort());
+  for (const path of [archive, ...consumers, ...expected]) {
+    const { [path]: _removed, ...rest } = sources;
+    expect(plan([archive], rest).mode, path).toBe("full");
+  }
+  for (const path of [
+    ".github/workflows/real-browser.yml",
+    "scripts/verify/termux/emulator.sh",
+    "src/domain/example.ts",
+  ])
+    expect(plan([archive, path], { ...sources, [path]: "" }).mode, path).toBe(
+      "full",
+    );
+});
+
+it("selects shared and dedicated verifier workflow tests with their changed consumers", () => {
+  const { common, checkout, download, dedicated, workflows } =
+    verifierWorkflowInventory();
+  const table = "scripts/ci/scopes.mjs";
+  const sqlite = ".github/workflows/sqlite-runtime.yml";
+  const capture = ".github/workflows/real-web-network-captures.yml";
+  const helper = "tests/support/workflowGit.ts";
+  const consumer = "tests/boundary/filesystem/checkouts.test.ts";
+  const changed = "tests/evaluation/extra.test.ts";
+  const notes = "tests/boundary/filesystem/releaseNotes.test.ts";
+  const guideReader = "tests/evaluation/guideReader.test.ts";
   const sources: Record<string, string> = {
     ...Object.fromEntries(
-      [...common, ...Object.keys(dedicated)].map((file) => [file, ""]),
+      [...common, ...routingTests, ...Object.keys(dedicated)].map((file) => [
+        file,
+        "",
+      ]),
     ),
     ...Object.fromEntries(
       [...workflows].map((name) => [`.github/workflows/${name}.yml`, ""]),
     ),
+    [table]: "",
     [helper]: "",
     [consumer]: 'import "../../support/workflowGit.js";',
     [changed]: "",
     "CHANGELOG.md": "",
     [notes]: 'readFile("CHANGELOG.md");',
+    ...Object.fromEntries(testingGuides.map((path) => [path, ""])),
+    [guideReader]: 'readFile("docs/testing-lanes.md");',
     "tests/evaluation/unrelated.test.ts": "",
   };
   for (const name of workflows) {
@@ -325,20 +449,60 @@ it("selects shared and dedicated verifier workflow tests with their changed cons
         .map(([test]) => test),
     ].toSorted();
     expect(selectedFiles(plan([workflow], sources)), name).toEqual(expected);
+    const withTable = [workflow, table, "CHANGELOG.md", changed];
+    expect(selectedFiles(plan(withTable, sources)), name).toEqual(
+      [...new Set([...routingTests, ...expected, notes, changed])].sort(),
+    );
     for (const path of [workflow, ...expected]) {
       const { [path]: _removed, ...rest } = sources;
       expect(plan([workflow], rest), `${name} without ${path}`).toMatchObject({
         mode: "full",
       });
+      expect(
+        plan(withTable, rest).mode,
+        `${name} and table without ${path}`,
+      ).toBe("full");
     }
+  }
+  for (const other of [
+    helper,
+    ...testingGuides,
+    ".github/workflows/real-new.yml",
+  ])
+    expect(
+      plan([sqlite, table, other], { ...sources, [other]: "" }),
+      other,
+    ).toMatchObject({
+      mode: "full",
+    });
+  for (const [name, input] of [
+    ["codeql", ".github/codeql/production.yml"],
+    ["codeql", "scripts/ci/codeql-scope.mjs"],
+    ["nix", "nix/test-vm.nix"],
+  ] as const) {
+    const workflow = `.github/workflows/${name}.yml`;
+    expect(
+      plan([workflow, input], { ...sources, [input]: "" }),
+      input,
+    ).toMatchObject({
+      mode: "full",
+    });
   }
   const paths = [sqlite, capture, helper, changed];
   expect(selectedFiles(plan(paths, sources))).toEqual(
     [...common, checkout, download, consumer, changed].toSorted(),
   );
-  const withNotes = [...paths, "CHANGELOG.md"];
+  const withNotes = [...paths, "CHANGELOG.md", ...testingGuides];
   expect(selectedFiles(plan(withNotes, sources))).toEqual(
-    [...common, checkout, download, consumer, changed, notes].toSorted(),
+    [
+      ...common,
+      checkout,
+      download,
+      consumer,
+      changed,
+      notes,
+      guideReader,
+    ].toSorted(),
   );
   for (const path of withNotes) {
     const { [path]: _removed, ...rest } = sources;
@@ -385,7 +549,52 @@ it("selects the policy tests for changes to the pull request title workflow", ()
   );
 });
 
+const releaseWorkflowTests = [
+  "tests/boundary/filesystem/ciVerifiedPackage.test.ts",
+  "tests/boundary/filesystem/mcpRegistryPublication.test.ts",
+  "tests/boundary/filesystem/releaseCheckpoint.test.ts",
+  "tests/boundary/filesystem/releaseRecovery.test.ts",
+  "tests/boundary/filesystem/releaseWorkflow.test.ts",
+];
+
+it("keeps release guide readers and checkout helper consumers with the release workflows", () => {
+  const workflow = ".github/workflows/release.yml";
+  const recovery = ".github/workflows/release-recovery.yml";
+  const guide = "docs/development/releasing.md";
+  const helper = "tests/support/workflowGit.ts";
+  const reader = "tests/evaluation/guideReader.test.ts";
+  const checkout = "tests/boundary/filesystem/checkouts.test.ts";
+  const owners = [
+    ...verifierWorkflowInventory().common,
+    ...releaseWorkflowTests,
+  ];
+  const sources: Record<string, string> = {
+    ...Object.fromEntries(
+      [workflow, recovery, guide, helper, ...owners].map((path) => [path, ""]),
+    ),
+    [reader]: 'readFile("docs/development/releasing.md");',
+    [checkout]: 'import "../../support/workflowGit.js";',
+  };
+  const files = [workflow, recovery, guide, helper];
+  expect(selectedFiles(plan(files, sources))).toEqual(
+    [...owners, reader, checkout].toSorted(),
+  );
+  for (const input of [guide, helper]) {
+    const { [input]: _missing, ...remaining } = sources;
+    expect(plan(files, remaining).mode).toBe("full");
+  }
+});
+
 it.each([
+  {
+    kind: "release workflow",
+    inputs: [
+      ".github/workflows/release.yml",
+      ".github/workflows/release-recovery.yml",
+    ],
+    dedicated: releaseWorkflowTests,
+    unrelated: "scripts/ci/release-recovery.mjs",
+  },
   {
     kind: "module owners",
     inputs: ["scripts/ci/test-owners.mjs"],
@@ -493,6 +702,8 @@ it.each([
         jobTimings,
         other,
         "CHANGELOG.md",
+        ...testingGuides,
+        "docs/unrelated.md",
         "src/value.ts",
       ].map((file) => [file, ""]),
     );
@@ -506,7 +717,7 @@ it.each([
         );
       }
     }
-    const changed = [...inputs, other, "CHANGELOG.md"];
+    const changed = [...inputs, other, "CHANGELOG.md", ...testingGuides];
     expect(selectedFiles(plan(changed, sources))).toEqual(
       [...owners, other].toSorted(),
     );
@@ -523,7 +734,7 @@ it.each([
           `Missing ${kind} input: ${missing}`,
         );
     }
-    for (const missing of [other, "CHANGELOG.md"]) {
+    for (const missing of [other, "CHANGELOG.md", ...testingGuides]) {
       const { [missing]: _missing, ...rest } = sources;
       expectFullPlan(
         plan(changed, rest),
@@ -540,10 +751,11 @@ it.each([
         plan([...inputs, shared], sources),
         `Shared boundary: ${shared}`,
       );
-    expectFullPlan(
-      plan([...inputs, "src/value.ts"], sources),
-      `Mixed ${kind} change: src/value.ts`,
-    );
+    for (const path of ["src/value.ts", "docs/unrelated.md"])
+      expectFullPlan(
+        plan([...changed, path], sources),
+        `Mixed ${kind} change: ${path}`,
+      );
     for (const otherGroup of [unrelated, jobTimings])
       if (!inputs.includes(otherGroup))
         expect(plan([...inputs, otherGroup], sources)).toMatchObject({
@@ -718,6 +930,7 @@ it("ignores checker-only inputs and selects tests that read documents and assets
         [
           "src/domain/Value.test.ts",
           "scripts/lib/helper.d.mts",
+          "scripts/verify/example.d.mts",
           "scripts/lib/module-layers.baseline.json",
           ".git-blame-ignore-revs",
           "scripts/verify/baselines/some-guard.json",
@@ -1533,11 +1746,24 @@ it("parses only well-formed plans and derives the selected shard count", () => {
     );
 });
 
+it.each(Object.values(SELECTION_TEST_FIXTURES))(
+  "selects the parent suite when its nested test changes in %s",
+  (path) => {
+    const parent = "tests/evaluation/ciTestSelection.test.ts";
+    const sources = {
+      [path]: "",
+      [parent]: "",
+      "tests/evaluation/other.test.ts": "",
+    };
+    expect(selectedFiles(plan([path], sources))).toEqual([parent, path]);
+  },
+);
+
 it("runs only a shard the plan defines", async () => {
   const environment = selectedEnvironment(
     1,
-    "tests/evaluation/reasonMarker.test.ts",
-    "tests/evaluation/recordPredicateGuard.test.ts",
+    SELECTION_TEST_FIXTURES.curated,
+    SELECTION_TEST_FIXTURES.shared,
   );
   for (const [shard, selection, diagnostic] of [
     [
@@ -1580,7 +1806,7 @@ it.each([
 ])("rejects a case filter in a selected shard: %j", async (...filter) => {
   await expect(
     execute(process.execPath, [group, "selected", "1/1", ...filter], {
-      env: selectedEnvironment(1, "tests/evaluation/reasonMarker.test.ts"),
+      env: selectedEnvironment(1, SELECTION_TEST_FIXTURES.curated),
     }),
   ).rejects.toMatchObject({
     stderr: expect.stringContaining(
@@ -1590,9 +1816,7 @@ it.each([
 });
 
 it("runs the exact union of curated and affected Windows files once", async () => {
-  const curated = "tests/evaluation/reasonMarker.test.ts";
-  const shared = "tests/evaluation/recordPredicateGuard.test.ts";
-  const affected = "tests/evaluation/moduleReExportGuard.test.ts";
+  const { curated, shared, affected } = SELECTION_TEST_FIXTURES;
   const root = await createTestTempDirectory("rea-windows-selection-");
   const report = join(root, "union.json");
   await execute(
@@ -1624,8 +1848,8 @@ it("runs the exact union of curated and affected Windows files once", async () =
 });
 
 it("runs each selected file on one shard and still permits developer case filters", async () => {
-  const file = "tests/evaluation/reasonMarker.test.ts";
-  const files = [file, "tests/evaluation/recordPredicateGuard.test.ts"];
+  const file = SELECTION_TEST_FIXTURES.curated;
+  const files = [file, SELECTION_TEST_FIXTURES.shared];
   const root = await createTestTempDirectory("rea-selected-cases-");
   const passedByFile = new Map<string, number>();
   for (const index of [1, 2]) {

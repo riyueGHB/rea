@@ -1,118 +1,114 @@
 import { appendFileSync, writeFileSync } from "node:fs";
-import { matchesGlob } from "node:path";
 
-import { LINUX_X64_BUILT_TEST_FILES } from "../lib/test-projects.mjs";
+import {
+  BUILT_TEST_PROJECTS,
+  LINUX_X64_BUILT_TEST_FILES,
+  projectForTest,
+} from "../lib/test-projects.mjs";
 import { planChanges } from "./change-plan.mjs";
 import { gitRepository } from "./git-repository.mjs";
-import { CI_FLAGS as flags, CI_LANES, testShardJob } from "./lanes.mjs";
-import { CI_CHANGE_SCOPE_TEST, CURATED_WINDOWS_TEST } from "./scopes.mjs";
+import { CI_FLAGS as flags, testShardJob } from "./lanes.mjs";
+import {
+  CI_CHANGE_SCOPE_TEST,
+  CURATED_WINDOWS_TEST,
+  WINDOWS_PACKAGE_TESTS,
+} from "./scopes.mjs";
 import { summaryTextLine } from "./summary-text.mjs";
-import { SELECTION_CAP, linuxX64TestShards } from "./test-selection.mjs";
+import {
+  SELECTION_CAP,
+  additionalCheckoutTests,
+  builtTestResourceRules,
+  linuxX64TestShards,
+  providerCoverageTests,
+  testCheckout,
+  testResourceRules,
+  workflowCheckoutTests,
+} from "./test-selection.mjs";
 
-const builtTestRules = [
-  "!/src/**/*.test.ts",
-  "/src/application/Update.test.ts",
-  "/src/contracts/**/*.test.ts",
-  "/src/ghidra/**/*.test.ts",
-  "/src/process/**/*.test.ts",
-  "/src/windows/**/*.test.ts",
-];
-
-function testCheckout(rules, files = []) {
-  if (files.some((path) => !/^(src|tests)\/[\w./-]+\.test\.ts$/u.test(path)))
-    return "";
-  return JSON.stringify(
-    [...rules, ...files.map((path) => "/" + path)].join("\n"),
-  );
-}
-
-async function providerCoverageTests(selected) {
-  const references = new Set();
-  if (
-    selected === undefined ||
-    selected.includes("tests/conformance/providerCapabilityConformance.test.ts")
-  ) {
-    const { PROVIDER_CAPABILITY_CONFORMANCE } =
-      await import("../../tests/conformance/providerCapabilityCases.ts");
-    for (const entry of Object.values(PROVIDER_CAPABILITY_CONFORMANCE))
-      for (const path of entry.cases ?? []) references.add(path);
-  }
-  if (
-    selected === undefined ||
-    selected.includes("tests/evaluation/providerLifecycleCoverage.test.ts")
-  ) {
-    const { PROVIDER_LIFECYCLE_COVERAGE } =
-      await import("../../tests/support/providerLifecycleCoverage.ts");
-    for (const { stages } of Object.values(PROVIDER_LIFECYCLE_COVERAGE))
-      for (const stage of Object.values(stages))
-        if (stage.kind === "covered")
-          for (const { path } of stage.tests) references.add(path);
-  }
-  return [...references];
-}
+const builtTestPatterns = BUILT_TEST_PROJECTS.flatMap(({ include }) => include);
 
 async function sourceTestCheckout() {
   return testCheckout(
     [
-      "!/tests/acceptance/**/*.test.ts",
-      "!/tests/boundary/**/*.test.ts",
-      "!/tests/process-global/**/*.test.ts",
+      ...testResourceRules((test) => projectForTest(test).group === "source"),
+      ...builtTestPatterns.map((pattern) => "!/" + pattern),
     ],
     (await providerCoverageTests()).filter((path) => path.startsWith("tests/")),
   );
 }
 
-function workflowCheckoutTests(files, repository) {
-  const patterns = [];
-  if (files.includes(CI_CHANGE_SCOPE_TEST))
-    patterns.push(
-      ...CI_LANES.reverse_tools.paths,
-      ...CI_LANES.packet_capture.paths,
-      ...CI_LANES.rizin_provider.paths,
-    );
-  if (files.includes(CURATED_WINDOWS_TEST))
-    patterns.push(
-      ...CI_LANES.package.paths,
-      ...CI_LANES.package.earlyInputs,
-      "tests/evaluation/package/**/*.test.ts",
-    );
-  if (!patterns.length) return [];
-  const rules = patterns.map((pattern) => ({
-    pattern,
-    prefix: pattern.split(/[*?[{(!]/u, 1)[0],
-  }));
-  return repository
-    .listFiles("HEAD", ["src", "tests"])
-    .filter(
-      (path) =>
-        path.endsWith(".test.ts") &&
-        rules.some(
-          ({ pattern, prefix }) =>
-            path.startsWith(prefix) && matchesGlob(path, pattern),
-        ),
-    );
+async function selectedTestCheckout(files, listTests, rules = []) {
+  const additional = await additionalCheckoutTests(files, listTests);
+  return testCheckout(["!/**/*.test.ts", ...rules], [...files, ...additional]);
 }
 
-async function selectedShardCheckout(files, repository) {
-  const inputs = new Set(files);
-  for (const path of await providerCoverageTests(files)) inputs.add(path);
-  for (const path of workflowCheckoutTests(files, repository)) inputs.add(path);
-  return testCheckout(["!/**/*.test.ts"], [...inputs]);
-}
-
-async function testCheckouts({ tier, code, testSelection }, repository) {
+async function testCheckouts(plan, repository, windowsCandidates) {
+  const { tier, code, testSelection } = plan;
+  let tests;
+  const listTests = () =>
+    (tests ??= repository
+      .listFiles("HEAD", ["src", "tests"])
+      .filter((path) => path.endsWith(".test.ts")));
   const checkouts = {
     test_shard_checkout: "",
     test_source_checkout: "",
     test_report_checkout: "",
     test_x64_checkout: "",
+    test_windows_checkout: "",
+    test_windows_package_checkout:
+      plan.package && repository.regularFilesAtHead(WINDOWS_PACKAGE_TESTS)
+        ? testCheckout(
+            [
+              "!/CHANGELOG.md",
+              "!/docs/**",
+              "/docs/getting-started/portable-windows.md",
+              "!/scripts/*/",
+              "/scripts/lib/",
+              "!/src/**/*.fixture.ts",
+              "!/**/*.test.ts",
+              "!/tests/*/",
+              "/tests/support/",
+              "/tests/fixtures/*.ts",
+            ],
+            WINDOWS_PACKAGE_TESTS,
+          )
+        : "",
   };
+  if (windowsCandidates.mode === "selected") {
+    const { files } = windowsCandidates;
+    if (
+      (plan.package || files.length > 0) &&
+      (files.length === 0 || repository.regularFilesAtHead(files))
+    )
+      checkouts.test_windows_checkout = await selectedTestCheckout(
+        plan.package ? [CURATED_WINDOWS_TEST, ...files] : files,
+        listTests,
+      );
+  }
   if (tier !== "fast" || !code) return checkouts;
   if (testSelection.mode === "full") {
-    checkouts.test_shard_checkout = testCheckout(builtTestRules);
+    const checked = workflowCheckoutTests(
+      [CI_CHANGE_SCOPE_TEST, CURATED_WINDOWS_TEST],
+      listTests,
+    );
+    const inherited = builtTestResourceRules();
+    checkouts.test_shard_checkout = testCheckout(
+      [
+        ...inherited,
+        "!/**/*.test.ts",
+        ...builtTestPatterns.map((pattern) => "/" + pattern),
+      ],
+      checked.filter((path) => projectForTest(path).group === "source"),
+    );
     checkouts.test_source_checkout = await sourceTestCheckout();
     checkouts.test_x64_checkout = testCheckout(
-      ["!/**/*.test.ts"],
+      [
+        "!/**/*.test.ts",
+        ...testResourceRules(
+          (test) => LINUX_X64_BUILT_TEST_FILES.includes(test),
+          inherited,
+        ),
+      ],
       LINUX_X64_BUILT_TEST_FILES,
     );
     return checkouts;
@@ -121,9 +117,10 @@ async function testCheckouts({ tier, code, testSelection }, repository) {
   const report = testCheckout(["!/src/*/", "!/tests/*/"], files);
   if (!report || !repository.regularFilesAtHead(files)) return checkouts;
   checkouts.test_report_checkout = report;
-  checkouts.test_shard_checkout = await selectedShardCheckout(
+  checkouts.test_shard_checkout = await selectedTestCheckout(
     files,
-    repository,
+    listTests,
+    testResourceRules((test) => files.includes(test)),
   );
   return checkouts;
 }
@@ -141,6 +138,7 @@ const plan = planChanges(
     base: process.env.BASE_SHA,
     head: process.env.HEAD_SHA,
     commentMerge: process.env.CI_COMMENT_MERGE,
+    workflowMerge: process.env.CI_WORKFLOW_MERGE,
     baselineReason: process.env.BASELINE_REASON,
   },
   repository,
@@ -193,7 +191,19 @@ const windowsCandidates =
         files: windowsTestFiles,
         shards: 1,
       };
-if (process.env.GITHUB_OUTPUT)
+if (process.env.GITHUB_OUTPUT) {
+  const checkouts = await testCheckouts(plan, repository, windowsCandidates);
+  const independentSourceShard =
+    testSelection.mode === "selected" &&
+    testSelection.shards === 1 &&
+    checkouts.test_shard_checkout !== "" &&
+    plan.package === false &&
+    plan.apple === false &&
+    plan.appleTestFiles.length === 0 &&
+    windowsTestFiles.length === 0 &&
+    testSelection.files.every(
+      (file) => projectForTest(file).group === "source",
+    );
   appendFileSync(
     process.env.GITHUB_OUTPUT,
     Object.entries({
@@ -215,23 +225,26 @@ if (process.env.GITHUB_OUTPUT)
             shards: 1,
           })
         : "",
+      select_apple_packaged_tests: plan.selectApplePackagedTests,
       apple_suites: JSON.stringify(plan.appleSuites),
       advertised_schema_checks: plan.advertisedSchemaChecks,
       test_shadow: recordedShadow,
       test_mode: testSelection.mode,
       test_shards: JSON.stringify(testShards),
-      ...(await testCheckouts(plan, repository)),
+      ...checkouts,
       test_x64_shards: JSON.stringify(linuxX64TestShards(tier, testSelection)),
       test_shard_job: testShardJob(
         process.env.GITHUB_EVENT_NAME,
         tier,
         testSelection.mode,
+        independentSourceShard,
       ),
       typed_lint_files: JSON.stringify(typedLintFiles),
     })
       .map(([key, value]) => `${key}=${value}\n`)
       .join(""),
   );
+}
 if (process.env.GITHUB_STEP_SUMMARY)
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,

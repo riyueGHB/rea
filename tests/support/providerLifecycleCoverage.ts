@@ -565,13 +565,13 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
       launch: covered(
         test(
           "tests/boundary/providers/GdbSessionManagerCoverage.test.ts",
-          "retains ownership when GDB startup fails before its prompt and stop is incomplete",
+          "keeps the stop code on a startup stream failure whose cleanup is incomplete",
         ),
       ),
       handshake: covered(
         test(
           "tests/boundary/providers/GdbSessionManagerCoverage.test.ts",
-          "returns startup timeout when the MI prompt never arrives",
+          "retains startup timeout without partial evidence when cleanup is uncertain",
         ),
         test(
           "tests/boundary/providers/GdbSessionManagerCoverage.test.ts",
@@ -2276,7 +2276,7 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
       launch: covered(
         test(
           "tests/boundary/providers/RizinDebugSessionCoverage.part2.test.ts",
-          "maps injected spawn errors and startup protocol failure",
+          "refuses to start after %s",
         ),
       ),
       handshake: covered(

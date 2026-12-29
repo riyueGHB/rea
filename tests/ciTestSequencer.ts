@@ -334,13 +334,63 @@ export class CiTestSequencer extends BaseSequencer {
   override async shard(
     files: TestSpecification[],
   ): Promise<TestSpecification[]> {
-    parallelDurationsByRun.delete(this.ctx);
-    const historyDirectory = process.env.REA_CI_TEST_HISTORY_DIRECTORY;
     const shard = this.ctx.config.shard;
-    if (!historyDirectory || !shard) return super.shard(files);
+    if (!shard) {
+      parallelDurationsByRun.delete(this.ctx);
+      return super.shard(files);
+    }
+
+    const assignment = process.env.REA_CI_SHARD_TESTS;
+    delete process.env.REA_CI_SHARD_TESTS;
+    if (assignment) {
+      const byPath = new Map(
+        files.map((file) => [
+          testPath(this.ctx.config.root, file.moduleId),
+          file,
+        ]),
+      );
+      if (byPath.size !== files.length)
+        throw new Error("Ambiguous test inventory for this shard");
+      const selected = assignment.split("\n").map((path) => {
+        const file = byPath.get(path);
+        if (!file) throw new Error("Missing assigned test: " + path);
+        byPath.delete(path);
+        return file;
+      });
+      this.timedFiles(selected, await this.readHistory());
+      return selected;
+    }
+
+    const shards = this.planShards(
+      files,
+      shard.count,
+      await this.readHistory(),
+    );
+    return shards?.[shard.index - 1] ?? super.shard(files);
+  }
+
+  async readHistory() {
+    const directory = process.env.REA_CI_TEST_HISTORY_DIRECTORY;
+    if (!directory) return;
+    return readTestHistory(directory, this.ctx.config.root);
+  }
+
+  planShards(
+    files: TestSpecification[],
+    count: number,
+    durations: ReadonlyMap<string, number> | undefined,
+  ) {
+    const weighted = this.timedFiles(files, durations);
+    return weighted && allocateByDuration(weighted, count);
+  }
+
+  private timedFiles(
+    files: TestSpecification[],
+    durations: ReadonlyMap<string, number> | undefined,
+  ) {
+    parallelDurationsByRun.delete(this.ctx);
+    if (!durations) return undefined;
     const root = this.ctx.config.root;
-    const durations = await readTestHistory(historyDirectory, root);
-    if (!durations) return super.shard(files);
 
     const parallelDurations = new WeakMap<TestSpecification, number>();
     const weighted = files.map((item) => {
@@ -363,9 +413,8 @@ export class CiTestSequencer extends BaseSequencer {
         groupOrder: item.project.config.sequence.groupOrder,
       };
     });
-    const shards = allocateByDuration(weighted, shard.count);
-    if (!shards) return super.shard(files);
-    parallelDurationsByRun.set(this.ctx, parallelDurations);
-    return shards[shard.index - 1]!;
+    if (weighted.some(({ duration }) => duration !== undefined))
+      parallelDurationsByRun.set(this.ctx, parallelDurations);
+    return weighted;
   }
 }

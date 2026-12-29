@@ -1,5 +1,6 @@
 import { matchesGlob } from "node:path";
 import { verifiedCommentRemovals } from "./comment-removals.mjs";
+import { CI_WORKFLOW, verifiedWorkflowSteps } from "./workflow-steps.mjs";
 import { isLivingProsePath } from "../lib/docs-facts.mjs";
 import {
   mayGateTestToDarwin,
@@ -21,6 +22,8 @@ import {
 import {
   CACHE_RETENTION_SCRIPT,
   CACHE_RETENTION_WORKFLOW,
+  CHANGE_PLAN_INPUTS,
+  CI_TEST_DOCS,
   LANE_PATHS,
   PLATFORM_GATE_INPUTS,
   TEST_OWNERS,
@@ -28,6 +31,7 @@ import {
 } from "./scopes.mjs";
 import {
   SELECTION_CAP,
+  isNixCheckInput,
   isTestHelperModule,
   planTestSelection,
   testShards,
@@ -61,6 +65,8 @@ const CI_ROUTING_SCRIPTS = new Set([
   TEST_OWNERS,
   TEST_REFERENCES,
   "scripts/ci/test-selection.mjs",
+  "scripts/ci/test-selection.d.mts",
+  ...CHANGE_PLAN_INPUTS,
   ...PLATFORM_GATE_INPUTS,
   CACHE_RETENTION_SCRIPT,
 ]);
@@ -362,6 +368,7 @@ export function planChanges(request, repository) {
   const listCheckedOutFiles = () =>
     (checkedOutFiles ??= repository.listFiles("HEAD", []));
   const snapshot = testSelectionSnapshot(repository, listCheckedOutFiles);
+  const nixChecks = [];
   const classifyFile = (file, base, head, routingOnly) => {
     for (const [owner, { paths, earlyAll, earlyInputs = [] }] of Object.entries(
       CI_LANES,
@@ -450,7 +457,7 @@ export function planChanges(request, repository) {
       selected.workflows = true;
       if (GUARDED_WORKFLOWS.has(file) || file.startsWith(".github/codeql/"))
         selected.code = true;
-      if (file !== ".github/workflows/ci.yml") return;
+      if (file !== CI_WORKFLOW) return;
     }
     if (file.startsWith("website/public/examples/notes-electron/"))
       selected.code = true;
@@ -474,12 +481,15 @@ export function planChanges(request, repository) {
     ) {
       selected.runtime = true;
       selected.docs = true;
+    } else if (fastPullRequest && isNixCheckInput(file)) {
+      nixChecks.push(file);
     } else {
       selectRuntime(`Unclassified input: ${file}`);
     }
   };
   let files = [];
   let commentsOnly = false;
+  let workflowStepsOnly = false;
   if (tier === "reused") {
     reasons.push(
       "Recent exact-SHA qualification reused; no fresh provider observation",
@@ -534,11 +544,20 @@ export function planChanges(request, repository) {
               snapshot.has(path) &&
               (CI_ROUTING_SCRIPTS.has(path) ||
                 path === CACHE_RETENTION_WORKFLOW ||
-                path === "CHANGELOG.md" ||
-                path === "docs/development/testing.md" ||
+                CI_TEST_DOCS.has(path) ||
                 isTestFileExcludedFromBuild(path)),
           );
         for (const file of files) classifyFile(file, base, head, routingOnly);
+        if (
+          fastPullRequest &&
+          request.workflowMerge &&
+          files.includes(CI_WORKFLOW)
+        )
+          workflowStepsOnly = verifiedWorkflowSteps(repository, request, {
+            base,
+            files,
+            packageChecks: selected.package,
+          });
       }
     }
     if (event === "schedule") selected.code = true;
@@ -550,8 +569,11 @@ export function planChanges(request, repository) {
     tier,
     code: selected.code,
     packageChecks: selected.package,
+    workflowStepsOnly,
     snapshot,
   });
+  if (testSelection.mode !== "selected")
+    for (const file of nixChecks) selectRuntime(`Unclassified input: ${file}`);
   const changedTests = commentsOnly
     ? new Map()
     : readChangedTests(repository, request.head, files);
@@ -612,9 +634,12 @@ export function planChanges(request, repository) {
     fastPullRequest && appleCandidates.length <= SELECTION_CAP
       ? appleCandidates
       : [];
+  const selectApplePackagedTests =
+    selected.apple && selectedTestInputsOnly && !selectedTestsOnly;
+  const gatedSelection =
+    appleTestFiles.length > 0 && testSelection.mode === "selected";
   const ghidraTestGate =
-    appleTestFiles.length > 0 &&
-    testSelection.mode === "selected" &&
+    gatedSelection &&
     files.some(isGhidraSource) &&
     files.every(
       (path) =>
@@ -655,11 +680,12 @@ export function planChanges(request, repository) {
         files.every(isTestFileExcludedFromBuild)
       ),
     appleTestFiles,
+    selectApplePackagedTests,
     appleSuites:
-      selected.apple && selectedTestsOnly
+      (selected.apple && selectedTestsOnly) ||
+      (gatedSelection && nixChecks.length > 0)
         ? ["selected"]
-        : ghidraTestGate ||
-            (selectedTestInputsOnly && appleTestFiles.length > 0)
+        : ghidraTestGate || selectApplePackagedTests
           ? ["tests"]
           : ["tests", "formats"],
     windowsTestFiles,
