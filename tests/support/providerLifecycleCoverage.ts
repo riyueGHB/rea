@@ -202,6 +202,10 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
         "tests/process-global/apkSignatureLifecycle.test.ts",
         "keeps the abort reason itself as the cancellation cause",
       ),
+      test(
+        "tests/boundary/filesystem/apkSignatureCancellation.test.ts",
+        "cancels APK signature inspection while a retained descriptor closes",
+      ),
     ),
   ),
   apktool: {
@@ -420,6 +424,20 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
       ),
     },
   },
+  "file-bytes": inProcess(
+    covered(
+      test(
+        "src/application/binaryDiagnostics/FileBytesService.test.ts",
+        "renders hex, ascii and the whole-file hash for a window spanning short reads",
+      ),
+    ),
+    covered(
+      test(
+        "src/application/binaryDiagnostics/FileBytesService.test.ts",
+        "closes the descriptor when cancelled during streaming",
+      ),
+    ),
+  ),
   "file-strings": inProcess(
     covered(
       test(
@@ -1411,8 +1429,8 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
   "rea-dotnet-static": inProcess(
     covered(
       test(
-        "tests/acceptance/dotnetBundleJourney.test.ts",
-        "inspects and extracts ${format} through public CLI and stdio MCP",
+        "tests/acceptance/managedMetadataDelta.test.ts",
+        "keeps EnC baseline-dependent metadata unknown through CLI and stdio MCP, then compares retained sources after deletion",
       ),
     ),
     covered(
@@ -1826,7 +1844,13 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
         "reads x64 exception-directory ranges identically over CLI and MCP",
       ),
     ),
-    SHARED_INSPECTION_CANCEL,
+    covered(
+      SHARED_INSPECTION_CANCEL_TEST,
+      test(
+        "tests/boundary/filesystem/peUnwindRangesCancellation.test.ts",
+        "cancels PE unwind inspection while a retained descriptor closes",
+      ),
+    ),
   ),
   "rea-macho-function-starts": inProcess(
     covered(
